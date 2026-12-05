@@ -1,0 +1,280 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account metadata and default workspace pointer.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "defaultWorkspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "defaultWorkspaceId", "createdAt", "updatedAt"]
+    },
+    "Workspace": {
+      "title": "Workspace",
+      "description": "Organizational memory workspace isolating knowledge by team or demo environment.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "isDemo": { "type": "boolean" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "isDemo", "ownerId", "createdAt", "updatedAt"]
+    },
+    "WorkspaceMember": {
+      "title": "WorkspaceMember",
+      "description": "Workspace membership record linking a user UID to a role.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["owner", "member"] },
+        "joinedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "role", "joinedAt"]
+    },
+    "VaultDocument": {
+      "title": "VaultDocument",
+      "description": "Uploaded or pasted organizational document stored in Echo Vault.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "projectName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "documentType": { "type": "string", "enum": ["postmortem", "adr", "meeting_transcript", "runbook", "rfc", "specification", "other"] },
+        "contentDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "sourceType": { "type": "string", "enum": ["pdf", "txt", "md", "transcript"] },
+        "sourceName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "sourceId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "contentHash": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "extractedText": { "type": "string", "minLength": 1, "maxLength": 120000 },
+        "summary": { "type": "string", "maxLength": 4000 },
+        "topics": { "type": "array" },
+        "problems": { "type": "array" },
+        "solutions": { "type": "array" },
+        "processingStatus": { "type": "string", "enum": ["processing", "completed", "awaiting_ai", "failed"] },
+        "indexingStatus": { "type": "string", "enum": ["indexed_semantic", "indexed_local", "not_indexed"] },
+        "aiAnalysisStatus": { "type": "string", "enum": ["completed", "pending", "failed"] },
+        "radarStatus": { "type": "string", "enum": ["completed", "skipped_quota", "skipped_no_problems", "awaiting_ai", "skipped", "failed"] },
+        "statusNote": { "type": "string", "maxLength": 1000 },
+        "pageCount": { "type": "integer" },
+        "isDemoSeed": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "ownerId", "title", "projectName", "documentType", "contentDate", "sourceType", "sourceName", "sourceId", "contentHash", "extractedText", "summary", "topics", "problems", "solutions", "processingStatus", "pageCount", "isDemoSeed", "createdAt", "updatedAt"]
+    },
+    "KnowledgeUnit": {
+      "title": "KnowledgeUnit",
+      "description": "Chunked semantic memory unit with Gemini embedding vector for RAG and Echo Radar.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "documentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "documentTitle": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "projectName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "documentType": { "type": "string", "minLength": 1, "maxLength": 50 },
+        "contentDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "unitType": { "type": "string", "enum": ["chunk", "problem", "solution", "decision"] },
+        "content": { "type": "string", "minLength": 1, "maxLength": 8000 },
+        "pageNumber": { "type": "integer" },
+        "embedding": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "ownerId", "documentId", "documentTitle", "projectName", "documentType", "contentDate", "unitType", "content", "pageNumber", "embedding", "createdAt"]
+    },
+    "DecisionRecord": {
+      "title": "DecisionRecord",
+      "description": "Dated organizational decision extracted from documents and preserved chronologically.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "documentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "documentTitle": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 250 },
+        "projectName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "decisionDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "reasoning": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "excerpt": { "type": "string", "maxLength": 2000 },
+        "status": { "type": "string", "enum": ["active", "superseded", "historical"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "ownerId", "documentId", "documentTitle", "title", "projectName", "decisionDate", "reasoning", "excerpt", "status", "createdAt"]
+    },
+    "DecisionContradiction": {
+      "title": "DecisionContradiction",
+      "description": "Echo Guardian alert flagging possible contradiction between two dated decisions.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "decisionAId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "decisionATitle": { "type": "string", "minLength": 1, "maxLength": 250 },
+        "decisionADate": { "type": "string", "minLength": 10, "maxLength": 10 },
+        "decisionAProject": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "decisionADocumentId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "decisionADocumentTitle": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "decisionBId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "decisionBTitle": { "type": "string", "minLength": 1, "maxLength": 250 },
+        "decisionBDate": { "type": "string", "minLength": 10, "maxLength": 10 },
+        "decisionBProject": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "decisionBDocumentId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "decisionBDocumentTitle": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "explanation": { "type": "string", "minLength": 1, "maxLength": 3000 },
+        "status": { "type": "string", "enum": ["open", "resolved"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "ownerId", "decisionAId", "decisionATitle", "decisionADate", "decisionAProject", "decisionADocumentId", "decisionADocumentTitle", "decisionBId", "decisionBTitle", "decisionBDate", "decisionBProject", "decisionBDocumentId", "decisionBDocumentTitle", "explanation", "status", "createdAt"]
+    },
+    "RadarDiscovery": {
+      "title": "RadarDiscovery",
+      "description": "Proactive historical problem-solution discovery generated by Echo Radar.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sourceDocumentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sourceDocumentTitle": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "sourceProjectName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "historicalDocumentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "historicalDocumentTitle": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "historicalProjectName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "currentProblem": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "historicalProblem": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "documentedSolution": { "type": "string", "minLength": 1, "maxLength": 3000 },
+        "relevanceExplanation": { "type": "string", "minLength": 1, "maxLength": 3000 },
+        "recommendedInvestigation": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "supportingExcerpt": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "historicalPageNumber": { "type": "integer" },
+        "similarityScore": { "type": "number" },
+        "acknowledged": { "type": "boolean" },
+        "alertStatus": { "type": "string", "enum": ["new", "reviewed", "dismissed"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "ownerId", "sourceDocumentId", "sourceDocumentTitle", "sourceProjectName", "historicalDocumentId", "historicalDocumentTitle", "historicalProjectName", "currentProblem", "historicalProblem", "documentedSolution", "relevanceExplanation", "recommendedInvestigation", "supportingExcerpt", "historicalPageNumber", "similarityScore", "acknowledged", "alertStatus", "createdAt", "updatedAt"]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "Persisted Echo Ask conversation thread scoped to a workspace.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "projectFilter": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "messages": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "ownerId", "title", "projectFilter", "messages", "createdAt", "updatedAt"]
+    },
+    "GraphNode": {
+      "title": "GraphNode",
+      "description": "Node in the Echo Nexus organizational knowledge relationship graph.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "nodeType": { "type": "string", "enum": ["project", "document", "decision", "incident", "solution"] },
+        "label": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "projectName": { "type": "string", "maxLength": 100 },
+        "documentId": { "type": "string", "maxLength": 128 },
+        "summary": { "type": "string", "maxLength": 2000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "ownerId", "nodeType", "label", "projectName", "documentId", "summary", "createdAt"]
+    },
+    "GraphEdge": {
+      "title": "GraphEdge",
+      "description": "Directed relationship edge between two Echo Nexus graph nodes.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sourceNodeId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetNodeId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "relationship": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "documentId": { "type": "string", "maxLength": 128 },
+        "weight": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "ownerId", "sourceNodeId", "targetNodeId", "relationship", "documentId", "weight", "createdAt"]
+    },
+    "ActivityEvent": {
+      "title": "ActivityEvent",
+      "description": "Workspace activity log event for recent organizational memory updates.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["document_uploaded", "radar_discovery", "decision_extracted", "document_deleted", "workspace_seeded"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 250 },
+        "detail": { "type": "string", "maxLength": 1000 },
+        "projectName": { "type": "string", "maxLength": 100 },
+        "documentId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "ownerId", "type", "title", "detail", "projectName", "documentId", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile isolated to the owning user."
+    },
+    "/workspaces/{workspaceId}": {
+      "schema": { "$ref": "#/entities/Workspace" },
+      "description": "Workspace root document."
+    },
+    "/workspaces/{workspaceId}/members/{memberUid}": {
+      "schema": { "$ref": "#/entities/WorkspaceMember" },
+      "description": "Workspace membership records."
+    },
+    "/workspaces/{workspaceId}/documents/{docId}": {
+      "schema": { "$ref": "#/entities/VaultDocument" },
+      "description": "Uploaded and processed organizational documents."
+    },
+    "/workspaces/{workspaceId}/knowledgeUnits/{unitId}": {
+      "schema": { "$ref": "#/entities/KnowledgeUnit" },
+      "description": "Chunked semantic memory units with embeddings."
+    },
+    "/workspaces/{workspaceId}/decisions/{decisionId}": {
+      "schema": { "$ref": "#/entities/DecisionRecord" },
+      "description": "Chronological organizational decisions."
+    },
+    "/workspaces/{workspaceId}/contradictions/{contradictionId}": {
+      "schema": { "$ref": "#/entities/DecisionContradiction" },
+      "description": "Echo Guardian decision contradiction flags."
+    },
+    "/workspaces/{workspaceId}/discoveries/{discoveryId}": {
+      "schema": { "$ref": "#/entities/RadarDiscovery" },
+      "description": "Proactive Echo Radar discoveries."
+    },
+    "/workspaces/{workspaceId}/conversations/{conversationId}": {
+      "schema": { "$ref": "#/entities/Conversation" },
+      "description": "Persisted Echo Ask conversations."
+    },
+    "/workspaces/{workspaceId}/graphNodes/{nodeId}": {
+      "schema": { "$ref": "#/entities/GraphNode" },
+      "description": "Knowledge graph nodes."
+    },
+    "/workspaces/{workspaceId}/graphEdges/{edgeId}": {
+      "schema": { "$ref": "#/entities/GraphEdge" },
+      "description": "Knowledge graph edges."
+    },
+    "/workspaces/{workspaceId}/activities/{activityId}": {
+      "schema": { "$ref": "#/entities/ActivityEvent" },
+      "description": "Recent workspace activity stream."
+    }
+  }
+}

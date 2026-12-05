@@ -1,0 +1,8 @@
+{
+  "name": "Echo Nexus",
+  "description": "Proactive Organizational Intelligence — Never solve the same problem twice.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

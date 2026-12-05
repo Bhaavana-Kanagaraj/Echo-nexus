@@ -1,0 +1,15 @@
+node_modules
+dist
+build
+.git
+.gitignore
+.env
+.env.*
+!.env.example
+*.log
+*service-account*.json
+*firebase-adminsdk*.json
+DRAFT_firestore.rules
+security_spec.md
+tests
+.aistudio
