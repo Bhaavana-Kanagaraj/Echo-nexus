@@ -12,6 +12,10 @@ export const db = initializeFirestore(
   },
   firebaseConfig.firestoreDatabaseId,
 );
+export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
+export const isGoogleSignInConfigured = Boolean(
+  firebaseConfig.oAuthClientId && firebaseConfig.oAuthClientId.trim().length > 0,
+);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 export { enableNetwork };

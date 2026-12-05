@@ -21,6 +21,29 @@ export type RadarScanStatus =
   | 'skipped'
   | 'failed';
 
+export type ThemeMode = 'light' | 'dark';
+
+export interface NotificationPreferences {
+  smartDiscoveries: boolean;
+  documentUploads: boolean;
+  conflictAlerts: boolean;
+  lastNotificationsReadAt?: string;
+}
+
+export interface UserPreferences {
+  displayName?: string;
+  themePreference?: ThemeMode;
+  notificationPreferences?: NotificationPreferences;
+}
+
+export interface AiProviderAttribution {
+  geminiRetrieved: boolean;
+  adaptionReviewed: boolean;
+  adaptionStatus: 'reviewed' | 'not_configured' | 'disabled' | 'unavailable' | 'error';
+  adaptionModel?: string;
+  adaptionError?: string;
+}
+
 export interface Workspace {
   id: string;
   name: string;
@@ -43,7 +66,10 @@ export interface VaultDocument {
   sourceId: string;
   contentHash: string;
   extractedText: string;
+  description?: string;
   summary: string;
+  keyPoints?: string[];
+  suggestedQuestions?: string[];
   topics: string[];
   problems: string[];
   solutions: string[];
@@ -106,7 +132,7 @@ export interface DecisionContradiction {
   decisionBDocumentId: string;
   decisionBDocumentTitle: string;
   explanation: string;
-  status: 'open' | 'resolved';
+  status: 'open' | 'reviewed' | 'resolved';
   createdAt?: unknown;
 }
 
@@ -129,7 +155,9 @@ export interface RadarDiscovery {
   historicalPageNumber: number;
   similarityScore: number;
   acknowledged: boolean;
-  alertStatus: 'new' | 'reviewed' | 'dismissed';
+  alertStatus: 'new' | 'reviewed' | 'helpful' | 'dismissed';
+  feedback?: 'helpful' | 'not_helpful' | 'none' | null;
+  aiProviders?: AiProviderAttribution;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -138,7 +166,7 @@ export interface GraphNodeRecord {
   id: string;
   workspaceId: string;
   ownerId: string;
-  nodeType: 'project' | 'document' | 'decision' | 'incident' | 'solution';
+  nodeType: 'project' | 'document' | 'decision' | 'incident' | 'solution' | 'discovery';
   label: string;
   projectName: string;
   documentId: string;
@@ -201,6 +229,7 @@ export interface AskMessage {
   missingInformation?: string;
   scopeMismatch?: ScopeMismatchInfo;
   citations?: Citation[];
+  feedback?: 'helpful' | 'not_helpful' | null;
   timestamp: string;
 }
 
@@ -215,6 +244,15 @@ export interface ConversationRecord {
   updatedAt?: unknown;
 }
 
+export interface OnboardingGuide {
+  overview: string;
+  keyProjects: Array<{ projectName: string; summary: string }>;
+  keyDecisions: string[];
+  importantSolutions: string[];
+  suggestedQuestions: string[];
+  citations: Citation[];
+}
+
 export type NavSection =
   | 'overview'
   | 'vault'
@@ -222,4 +260,7 @@ export type NavSection =
   | 'radar'
   | 'timeline'
   | 'nexus'
-  | 'settings';
+  | 'conflicts'
+  | 'about'
+  | 'settings'
+  | 'help';

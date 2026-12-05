@@ -75,6 +75,24 @@ export const AI_MODELS = {
   ),
 };
 
+export const ADAPTION_CONFIG = {
+  get apiKey(): string {
+    return process.env.ADAPTION_API_KEY?.trim() || '';
+  },
+  get enabled(): boolean {
+    const raw = process.env.ADAPTION_ENABLED?.trim().toLowerCase();
+    return raw !== 'false' && raw !== '0' && raw !== 'no';
+  },
+  get baseUrl(): string {
+    const raw = process.env.ADAPTION_BASE_URL?.trim() || 'https://api.prod.adaptionlabs.ai/api/v1';
+    return raw.replace(/\/+$/, '');
+  },
+  get model(): string {
+    return process.env.ADAPTION_MODEL?.trim() || '';
+  },
+  timeoutMs: 25000,
+};
+
 export const SERVER_CONFIG = {
   port: Number(process.env.PORT || '3000'),
   host: '0.0.0.0',

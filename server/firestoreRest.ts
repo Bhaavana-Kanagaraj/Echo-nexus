@@ -501,6 +501,78 @@ export async function setDefaultWorkspaceRest(params: {
   await commitRestWrites([write], params.idToken);
 }
 
+export async function fetchUserProfileRest(params: {
+  uid: string;
+  idToken: string;
+}): Promise<{
+  uid: string;
+  email: string;
+  displayName: string;
+  defaultWorkspaceId: string;
+  themePreference?: 'light' | 'dark';
+  notificationPreferences?: {
+    smartDiscoveries?: boolean;
+    documentUploads?: boolean;
+    conflictAlerts?: boolean;
+    lastNotificationsReadAt?: string;
+  };
+} | null> {
+  const userUrl = `${getBaseUrl()}/users/${encodeURIComponent(params.uid)}`;
+  const resp = await fetch(userUrl, {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${params.idToken}`,
+      'Content-Type': 'application/json',
+    },
+  });
+  if (resp.status === 404) return null;
+  if (resp.status === 403 || resp.status === 401) {
+    const err = new Error('Forbidden: Unable to access user profile.');
+    (err as Error & { status?: number }).status = 403;
+    throw err;
+  }
+  if (!resp.ok) {
+    const text = await resp.text();
+    throw new Error(`Failed to fetch user profile (${resp.status}): ${text}`);
+  }
+  return decodeDocument<{
+    uid: string;
+    email: string;
+    displayName: string;
+    defaultWorkspaceId: string;
+    themePreference?: 'light' | 'dark';
+    notificationPreferences?: {
+      smartDiscoveries?: boolean;
+      documentUploads?: boolean;
+      conflictAlerts?: boolean;
+      lastNotificationsReadAt?: string;
+    };
+  }>((await resp.json()) as FirestoreDocumentResponse);
+}
+
+export async function updateUserProfileRest(params: {
+  uid: string;
+  updates: Record<string, unknown>;
+  idToken: string;
+}): Promise<void> {
+  const allowedKeys = Object.keys(params.updates).filter((k) =>
+    ['displayName', 'defaultWorkspaceId', 'themePreference', 'notificationPreferences'].includes(k),
+  );
+  if (allowedKeys.length === 0) return;
+  const cleanData: Record<string, unknown> = {};
+  for (const k of allowedKeys) {
+    cleanData[k] = params.updates[k];
+  }
+  const write = buildRestWrite({
+    relativePath: `users/${params.uid}`,
+    data: cleanData,
+    serverTimestampFields: ['updatedAt'],
+    updateMaskFields: allowedKeys,
+    existsPrecondition: true,
+  });
+  await commitRestWrites([write], params.idToken);
+}
+
 export async function createWorkspaceRest(params: {
   uid: string;
   displayName: string;

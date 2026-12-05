@@ -26,7 +26,11 @@ export class ErrorBoundary extends React.Component<
     if (this.state.hasError) {
       let friendly = this.state.message;
       try {
-        const parsed = JSON.parse(this.state.message) as { error?: string; operationType?: string; path?: string };
+        const parsed = JSON.parse(this.state.message) as {
+          error?: string;
+          operationType?: string;
+          path?: string;
+        };
         if (parsed.error) {
           friendly = `${parsed.error} (${parsed.operationType || 'operation'} on ${parsed.path || 'workspace'})`;
         }
@@ -35,20 +39,24 @@ export class ErrorBoundary extends React.Component<
       }
 
       return (
-        <div className="min-h-screen bg-[#070B16] text-slate-100 flex items-center justify-center p-6">
-          <div className="max-w-lg w-full bg-[#0D1326] border border-white/10 rounded-xl p-6 space-y-4">
-            <div className="flex items-center gap-3 text-rose-400">
+        <div className="min-h-screen bg-slate-50 dark:bg-[#070B16] text-slate-900 dark:text-slate-100 flex items-center justify-center p-6">
+          <div className="max-w-lg w-full bg-white dark:bg-[#0D1326] border border-slate-200 dark:border-white/10 rounded-xl p-6 shadow-sm space-y-4">
+            <div className="flex items-center gap-3 text-rose-600 dark:text-rose-400">
               <AlertTriangle className="w-5 h-5 shrink-0" />
-              <h2 className="text-lg font-semibold text-white">Application Recovery</h2>
+              <h2 className="text-lg font-semibold text-slate-900 dark:text-white">
+                Something went wrong
+              </h2>
             </div>
-            <p className="text-sm text-slate-300 leading-relaxed break-words">{friendly}</p>
+            <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed break-words">
+              {friendly}
+            </p>
             <button
               type="button"
               onClick={() => window.location.reload()}
-              className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-lg bg-violet-600 hover:bg-violet-500 text-white transition-colors"
+              className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white transition-colors cursor-pointer"
             >
               <RefreshCw className="w-4 h-4" />
-              Reload Workspace
+              Reload Application
             </button>
           </div>
         </div>

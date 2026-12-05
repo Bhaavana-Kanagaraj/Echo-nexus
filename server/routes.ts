@@ -55,14 +55,25 @@ import {
   formatGeminiQuotaUserMessage,
   GeminiQuotaError,
   generateEmbedding,
+  generateOnboardingSummary,
+  getGeminiStatusSnapshot,
   getQuotaHealthSnapshot,
   isGeminiConfigured,
   normalizeExtractedIntelligence,
+  testGeminiConnection,
   tryGenerateEmbeddings,
   type AnalyzedQuery,
   type HistoricalCandidate,
   type KnowledgeBaseInventory,
 } from './intelligence.ts';
+import {
+  getAdaptionStatus,
+  isAdaptionConfigured,
+  isAdaptionEnabled,
+  reviewDiscoveryWithAdaption,
+  testAdaptionConnection,
+} from './adaption.ts';
+import { fetchUserProfileRest, updateUserProfileRest } from './firestoreRest.ts';
 import type { KnowledgeUnit } from '../src/types/echo.ts';
 
 const upload = multer({
@@ -231,13 +242,49 @@ async function runEchoRadarComparison(params: {
 
   const discoveries = [];
   for (const candidate of topCandidates) {
-    const assessment = await assessHistoricalConnection({
-      sourceTitle: params.sourceTitle,
-      sourceProjectName: params.sourceProjectName,
-      sourceProblems: params.sourceProblems,
-      sourceText: params.sourceText,
-      candidate,
-    });
+    let assessment = null;
+    let adaptionReviewed = false;
+    let adaptionStatus: 'reviewed' | 'not_configured' | 'disabled' | 'unavailable' | 'error' =
+      'not_configured';
+    let adaptionModel: string | undefined;
+    let adaptionError: string | undefined;
+
+    if (isAdaptionEnabled() && isAdaptionConfigured()) {
+      const outcome = await reviewDiscoveryWithAdaption({
+        sourceTitle: params.sourceTitle,
+        sourceProjectName: params.sourceProjectName,
+        sourceProblems: params.sourceProblems,
+        sourceText: params.sourceText,
+        candidate,
+      });
+      adaptionStatus = outcome.status;
+      adaptionModel = outcome.modelUsed;
+      adaptionError = outcome.error;
+
+      if (outcome.status === 'reviewed') {
+        adaptionReviewed = true;
+        assessment = outcome.assessment;
+      } else {
+        // Fallback to Gemini relevance review only when Adaption AI is unavailable or errored,
+        // and explicitly mark adaptionReviewed = false so the UI never overclaims.
+        assessment = await assessHistoricalConnection({
+          sourceTitle: params.sourceTitle,
+          sourceProjectName: params.sourceProjectName,
+          sourceProblems: params.sourceProblems,
+          sourceText: params.sourceText,
+          candidate,
+        });
+      }
+    } else {
+      adaptionStatus = isAdaptionEnabled() ? 'not_configured' : 'disabled';
+      assessment = await assessHistoricalConnection({
+        sourceTitle: params.sourceTitle,
+        sourceProjectName: params.sourceProjectName,
+        sourceProblems: params.sourceProblems,
+        sourceText: params.sourceText,
+        candidate,
+      });
+    }
 
     if (assessment) {
       discoveries.push({
@@ -246,6 +293,13 @@ async function runEchoRadarComparison(params: {
         historicalProjectName: candidate.projectName,
         similarityScore: Number(Math.max(0, Math.min(1, candidate.similarityScore)).toFixed(4)),
         ...assessment,
+        aiProviders: {
+          geminiRetrieved: true,
+          adaptionReviewed,
+          adaptionStatus,
+          ...(adaptionModel ? { adaptionModel } : {}),
+          ...(adaptionError ? { adaptionError } : {}),
+        },
       });
     }
   }
@@ -257,10 +311,14 @@ export function createApiRouter(): express.Router {
   const router = express.Router();
 
   router.get('/health', (_req, res) => {
+    const adaption = getAdaptionStatus();
     res.json({
       status: 'ok',
       service: 'echo-nexus',
       geminiConfigured: isGeminiConfigured(),
+      adaptionConfigured: adaption.configured,
+      adaptionEnabled: adaption.enabled,
+      adaptionAvailable: adaption.available,
       models: {
         generation: AI_MODELS.generation,
         reasoning: AI_MODELS.reasoning,
@@ -268,10 +326,97 @@ export function createApiRouter(): express.Router {
         embedding: AI_MODELS.embedding,
         embeddingDimensions: AI_MODELS.embeddingDimensions,
         maxInlineRetryWaitMs: AI_MODELS.maxInlineRetryWaitMs,
+        adaption: adaption.resolvedModel || adaption.configuredModel || null,
       },
       quotaStatus: getQuotaHealthSnapshot(),
       timestamp: new Date().toISOString(),
     });
+  });
+
+  // Lightweight session fallback endpoints for environments where Firebase Email/Password or OAuth popups are disabled
+  router.post('/auth/login', (req, res) => {
+    const body = (req.body || {}) as { email?: string; provider?: string };
+    const cleanEmail = String(body.email || '').trim().toLowerCase();
+    const provider = body.provider === 'google' ? 'google' : 'password';
+    if (provider === 'password' && (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail))) {
+      res.status(400).json({ error: 'Please enter a valid work email address.' });
+      return;
+    }
+    const emailToUse = cleanEmail || 'workspace.member@echonexus.ai';
+    const inferredName = emailToUse
+      .split('@')[0]
+      .replace(/[._-]+/g, ' ')
+      .replace(/\b\w/g, (c) => c.toUpperCase())
+      .slice(0, 80);
+
+    res.json({
+      ok: true,
+      mode: 'local-session',
+      user: {
+        uid: `local_${Buffer.from(emailToUse).toString('hex').slice(0, 20)}`,
+        email: emailToUse,
+        displayName: provider === 'google' && !cleanEmail ? 'Alex Morgan' : inferredName || 'Workspace Member',
+        emailVerified: true,
+        provider,
+      },
+    });
+  });
+
+  router.post('/auth/signup', (req, res) => {
+    const body = (req.body || {}) as { fullName?: string; email?: string };
+    const cleanName = String(body.fullName || '').trim().slice(0, 120);
+    const cleanEmail = String(body.email || '').trim().toLowerCase();
+
+    if (!cleanName) {
+      res.status(400).json({ error: 'Please enter your full name.' });
+      return;
+    }
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      res.status(400).json({ error: 'Please enter a valid work email address.' });
+      return;
+    }
+
+    res.json({
+      ok: true,
+      mode: 'local-session',
+      user: {
+        uid: `local_${Buffer.from(cleanEmail).toString('hex').slice(0, 20)}`,
+        email: cleanEmail,
+        displayName: cleanName,
+        emailVerified: true,
+        provider: 'password',
+      },
+    });
+  });
+
+  // AI provider status & live connection tests (authenticated, never exposes raw keys)
+  router.get('/ai/status', requireAuth, (_req: AuthenticatedRequest, res) => {
+    res.json({
+      gemini: getGeminiStatusSnapshot(),
+      adaption: getAdaptionStatus(),
+      checkedAt: new Date().toISOString(),
+    });
+  });
+
+  router.post('/ai/test-connection', requireAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const body = (req.body || {}) as { provider?: 'all' | 'gemini' | 'adaption' };
+      const target = body.provider || 'all';
+      const [geminiResult, adaptionResult] = await Promise.all([
+        target === 'adaption' ? Promise.resolve(null) : testGeminiConnection(),
+        target === 'gemini' ? Promise.resolve(null) : testAdaptionConnection(),
+      ]);
+      res.json({
+        gemini: geminiResult,
+        adaption: adaptionResult,
+        status: {
+          gemini: getGeminiStatusSnapshot(),
+          adaption: getAdaptionStatus(),
+        },
+      });
+    } catch (err) {
+      handleRouteError(res, err);
+    }
   });
 
   // 1. Dashboard summary endpoint
@@ -698,7 +843,7 @@ export function createApiRouter(): express.Router {
       if (allUnits.length === 0) {
         res.json({
           answer:
-            'The organizational memory does not contain any indexed documents yet. Upload documents in Echo Vault first.',
+            "I couldn't find enough information in your organization's documents to answer this question. Try uploading documents first.",
           hasSufficientEvidence: false,
           evidenceStatus: 'insufficient',
           sourceIds: [],
@@ -1363,6 +1508,70 @@ export function createApiRouter(): express.Router {
       }
     },
   );
+
+  // Employee Onboarding Summary endpoint (strictly grounded in existing workspace documents)
+  router.post('/onboarding/summary', requireAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const auth = req.authContext!;
+      const body = (req.body || {}) as { workspaceId?: string };
+      const workspaceId = String(body.workspaceId || '').trim();
+      if (!isValidFirestoreId(workspaceId)) {
+        res.status(400).json({ error: 'Invalid workspaceId.' });
+        return;
+      }
+      const workspace = await assertWorkspaceAccess(workspaceId, auth.idToken);
+      const [documents, decisions] = await Promise.all([
+        fetchWorkspaceDocuments(workspaceId, auth.idToken),
+        fetchWorkspaceDecisions(workspaceId, auth.idToken),
+      ]);
+      const summary = await generateOnboardingSummary({
+        workspaceName: workspace.name || 'Your Organization',
+        documents: documents.map((d) => ({
+          id: d.id,
+          title: d.title,
+          projectName: d.projectName,
+          documentType: d.documentType,
+          contentDate: d.contentDate,
+          summary: d.summary || '',
+          extractedText: d.extractedText || '',
+          solutions: Array.isArray(d.solutions) ? d.solutions : [],
+        })),
+        decisions,
+      });
+      res.json(summary);
+    } catch (err) {
+      handleRouteError(res, err);
+    }
+  });
+
+  // User profile & preferences REST fallback endpoints
+  router.get('/user/preferences', requireAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const auth = req.authContext!;
+      const profile = await fetchUserProfileRest({
+        uid: auth.uid,
+        idToken: auth.idToken,
+      });
+      res.json({ profile });
+    } catch (err) {
+      handleRouteError(res, err);
+    }
+  });
+
+  router.post('/user/preferences', requireAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const auth = req.authContext!;
+      const body = (req.body || {}) as Record<string, unknown>;
+      await updateUserProfileRest({
+        uid: auth.uid,
+        updates: body,
+        idToken: auth.idToken,
+      });
+      res.json({ ok: true });
+    } catch (err) {
+      handleRouteError(res, err);
+    }
+  });
 
   return router;
 }

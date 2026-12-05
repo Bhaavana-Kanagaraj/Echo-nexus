@@ -63,11 +63,16 @@ service cloud.firestore {
     // ---- Validation Blueprints ----
     function isValidUserProfile(data, userId) {
       return data.keys().hasAll(['uid', 'email', 'displayName', 'defaultWorkspaceId', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['uid', 'email', 'displayName', 'defaultWorkspaceId', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'defaultWorkspaceId', 'themePreference', 'notificationPreferences', 'createdAt', 'updatedAt']) &&
         data.uid == userId &&
         isStringBounded(data.email, 3, 254) &&
         isStringBounded(data.displayName, 1, 120) &&
         isValidId(data.defaultWorkspaceId) &&
+        (!('themePreference' in data) || data.themePreference in ['light', 'dark']) &&
+        (!('notificationPreferences' in data) || (
+          data.notificationPreferences is map &&
+          data.notificationPreferences.keys().hasOnly(['smartDiscoveries', 'documentUploads', 'conflictAlerts', 'lastNotificationsReadAt'])
+        )) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -101,8 +106,9 @@ service cloud.firestore {
         data.keys().hasOnly([
           'workspaceId', 'ownerId', 'title', 'projectName', 'documentType',
           'contentDate', 'sourceType', 'sourceName', 'sourceId', 'contentHash',
-          'extractedText', 'summary', 'topics', 'problems', 'solutions',
-          'processingStatus', 'pageCount', 'isDemoSeed', 'createdAt', 'updatedAt',
+          'extractedText', 'description', 'summary', 'keyPoints', 'suggestedQuestions',
+          'topics', 'problems', 'solutions', 'processingStatus', 'pageCount',
+          'isDemoSeed', 'createdAt', 'updatedAt',
           'indexingStatus', 'aiAnalysisStatus', 'radarStatus', 'statusNote'
         ]) &&
         data.workspaceId == workspaceId &&
@@ -116,7 +122,10 @@ service cloud.firestore {
         isStringBounded(data.sourceId, 1, 128) &&
         isStringBounded(data.contentHash, 1, 128) &&
         isStringBounded(data.extractedText, 1, 120000) &&
+        (!('description' in data) || isStringBounded(data.description, 0, 1000)) &&
         isStringBounded(data.summary, 0, 4000) &&
+        (!('keyPoints' in data) || isBoundedStringArray(data.keyPoints, 10)) &&
+        (!('suggestedQuestions' in data) || isBoundedStringArray(data.suggestedQuestions, 8)) &&
         isBoundedStringArray(data.topics, 15) &&
         isBoundedStringArray(data.problems, 15) &&
         isBoundedStringArray(data.solutions, 15) &&
@@ -206,7 +215,7 @@ service cloud.firestore {
         isValidId(data.decisionBDocumentId) &&
         isStringBounded(data.decisionBDocumentTitle, 1, 200) &&
         isStringBounded(data.explanation, 1, 3000) &&
-        data.status in ['open', 'resolved'] &&
+        data.status in ['open', 'reviewed', 'resolved'] &&
         data.createdAt is timestamp;
     }
 
@@ -225,7 +234,7 @@ service cloud.firestore {
           'historicalProjectName', 'currentProblem', 'historicalProblem',
           'documentedSolution', 'relevanceExplanation', 'recommendedInvestigation',
           'supportingExcerpt', 'historicalPageNumber', 'similarityScore',
-          'acknowledged', 'alertStatus', 'createdAt', 'updatedAt'
+          'acknowledged', 'alertStatus', 'feedback', 'aiProviders', 'createdAt', 'updatedAt'
         ]) &&
         data.workspaceId == workspaceId &&
         isValidId(data.ownerId) &&
@@ -244,7 +253,12 @@ service cloud.firestore {
         data.historicalPageNumber is int && data.historicalPageNumber >= 0 && data.historicalPageNumber <= 10000 &&
         data.similarityScore is number && data.similarityScore >= 0 && data.similarityScore <= 1 &&
         data.acknowledged is bool &&
-        data.alertStatus in ['new', 'reviewed', 'dismissed'] &&
+        data.alertStatus in ['new', 'reviewed', 'helpful', 'dismissed'] &&
+        (!('feedback' in data) || data.feedback in ['helpful', 'not_helpful', 'none']) &&
+        (!('aiProviders' in data) || (
+          data.aiProviders is map &&
+          data.aiProviders.keys().hasOnly(['geminiRetrieved', 'adaptionReviewed', 'adaptionStatus', 'adaptionModel', 'adaptionError'])
+        )) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -277,7 +291,7 @@ service cloud.firestore {
         ]) &&
         data.workspaceId == workspaceId &&
         isValidId(data.ownerId) &&
-        data.nodeType in ['project', 'document', 'decision', 'incident', 'solution'] &&
+        data.nodeType in ['project', 'document', 'decision', 'incident', 'solution', 'discovery'] &&
         isStringBounded(data.label, 1, 200) &&
         isStringBounded(data.projectName, 0, 100) &&
         isStringBounded(data.documentId, 0, 128) &&
@@ -340,7 +354,7 @@ service cloud.firestore {
         incoming().uid == existing().uid &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'defaultWorkspaceId', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'defaultWorkspaceId', 'themePreference', 'notificationPreferences', 'updatedAt']);
       allow delete: if false;
     }
 
@@ -407,9 +421,9 @@ service cloud.firestore {
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
           (
-            (existing().processingStatus in ['processing', 'awaiting_ai', 'failed'] && incoming().diff(existing()).affectedKeys().hasOnly(['summary', 'topics', 'problems', 'solutions', 'processingStatus', 'pageCount', 'indexingStatus', 'aiAnalysisStatus', 'radarStatus', 'statusNote', 'updatedAt'])) ||
-            (existing().processingStatus in ['processing', 'awaiting_ai', 'failed'] && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'projectName', 'documentType', 'contentDate', 'sourceType', 'sourceName', 'sourceId', 'contentHash', 'extractedText', 'summary', 'topics', 'problems', 'solutions', 'processingStatus', 'pageCount', 'indexingStatus', 'aiAnalysisStatus', 'radarStatus', 'statusNote', 'updatedAt'])) ||
-            (incoming().diff(existing()).affectedKeys().hasOnly(['title', 'projectName', 'documentType', 'contentDate', 'updatedAt']))
+            (existing().processingStatus in ['processing', 'awaiting_ai', 'failed'] && incoming().diff(existing()).affectedKeys().hasOnly(['summary', 'keyPoints', 'suggestedQuestions', 'topics', 'problems', 'solutions', 'processingStatus', 'pageCount', 'indexingStatus', 'aiAnalysisStatus', 'radarStatus', 'statusNote', 'updatedAt'])) ||
+            (existing().processingStatus in ['processing', 'awaiting_ai', 'failed'] && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'projectName', 'documentType', 'contentDate', 'sourceType', 'sourceName', 'sourceId', 'contentHash', 'extractedText', 'description', 'summary', 'keyPoints', 'suggestedQuestions', 'topics', 'problems', 'solutions', 'processingStatus', 'pageCount', 'indexingStatus', 'aiAnalysisStatus', 'radarStatus', 'statusNote', 'updatedAt'])) ||
+            (incoming().diff(existing()).affectedKeys().hasOnly(['title', 'projectName', 'documentType', 'contentDate', 'description', 'updatedAt']))
           );
         allow delete: if isVerified() && isValidId(workspaceId) && isValidId(docId) && isWorkspaceMember(workspaceId);
       }
@@ -492,7 +506,7 @@ service cloud.firestore {
           incoming().ownerId == existing().ownerId &&
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['acknowledged', 'alertStatus', 'updatedAt']);
+          incoming().diff(existing()).affectedKeys().hasOnly(['acknowledged', 'alertStatus', 'feedback', 'updatedAt']);
         allow delete: if isVerified() && isValidId(workspaceId) && isValidId(discoveryId) && isWorkspaceMember(workspaceId);
       }
 

@@ -9,6 +9,8 @@
         "email": { "type": "string", "format": "email", "maxLength": 254 },
         "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
         "defaultWorkspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "themePreference": { "type": "string", "enum": ["light", "dark"] },
+        "notificationPreferences": { "type": "object" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -55,7 +57,10 @@
         "sourceId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "contentHash": { "type": "string", "minLength": 1, "maxLength": 128 },
         "extractedText": { "type": "string", "minLength": 1, "maxLength": 120000 },
+        "description": { "type": "string", "maxLength": 1000 },
         "summary": { "type": "string", "maxLength": 4000 },
+        "keyPoints": { "type": "array" },
+        "suggestedQuestions": { "type": "array" },
         "topics": { "type": "array" },
         "problems": { "type": "array" },
         "solutions": { "type": "array" },
@@ -130,7 +135,7 @@
         "decisionBDocumentId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "decisionBDocumentTitle": { "type": "string", "minLength": 1, "maxLength": 200 },
         "explanation": { "type": "string", "minLength": 1, "maxLength": 3000 },
-        "status": { "type": "string", "enum": ["open", "resolved"] },
+        "status": { "type": "string", "enum": ["open", "reviewed", "resolved"] },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["workspaceId", "ownerId", "decisionAId", "decisionATitle", "decisionADate", "decisionAProject", "decisionADocumentId", "decisionADocumentTitle", "decisionBId", "decisionBTitle", "decisionBDate", "decisionBProject", "decisionBDocumentId", "decisionBDocumentTitle", "explanation", "status", "createdAt"]
@@ -157,7 +162,9 @@
         "historicalPageNumber": { "type": "integer" },
         "similarityScore": { "type": "number" },
         "acknowledged": { "type": "boolean" },
-        "alertStatus": { "type": "string", "enum": ["new", "reviewed", "dismissed"] },
+        "alertStatus": { "type": "string", "enum": ["new", "reviewed", "helpful", "dismissed"] },
+        "feedback": { "type": "string", "enum": ["helpful", "not_helpful", "none"] },
+        "aiProviders": { "type": "object" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -185,7 +192,7 @@
       "properties": {
         "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "nodeType": { "type": "string", "enum": ["project", "document", "decision", "incident", "solution"] },
+        "nodeType": { "type": "string", "enum": ["project", "document", "decision", "incident", "solution", "discovery"] },
         "label": { "type": "string", "minLength": 1, "maxLength": 200 },
         "projectName": { "type": "string", "maxLength": 100 },
         "documentId": { "type": "string", "maxLength": 128 },

@@ -2,6 +2,7 @@ import type { User } from 'firebase/auth';
 import type {
   ActivityEvent,
   AiAnalysisStatus,
+  AiProviderAttribution,
   Citation,
   ConversationRecord,
   DecisionContradiction,
@@ -9,12 +10,58 @@ import type {
   GraphEdgeRecord,
   GraphNodeRecord,
   IndexingStatus,
+  NotificationPreferences,
+  OnboardingGuide,
   RadarDiscovery,
   RadarScanStatus,
   SourceType,
+  ThemeMode,
+  UserPreferences,
   VaultDocument,
   Workspace,
 } from '../types/echo.ts';
+import {
+  isLocalSessionUser,
+  localAskMemory,
+  localBuildOnboardingGuide,
+  localFetchHealthAsAiStatus,
+} from '../lib/localFallback.ts';
+
+export interface FallbackAuthApiResponse {
+  ok: boolean;
+  mode: 'local-session';
+  user: {
+    uid: string;
+    email: string;
+    displayName: string;
+    emailVerified: boolean;
+    provider: 'password' | 'google';
+  };
+}
+
+export async function loginAuthFallbackApi(payload: {
+  email?: string;
+  provider?: 'password' | 'google';
+}): Promise<FallbackAuthApiResponse> {
+  const resp = await fetch('/api/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return parseJsonResponse<FallbackAuthApiResponse>(resp, 'Unable to sign in');
+}
+
+export async function signupAuthFallbackApi(payload: {
+  fullName: string;
+  email: string;
+}): Promise<FallbackAuthApiResponse> {
+  const resp = await fetch('/api/auth/signup', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return parseJsonResponse<FallbackAuthApiResponse>(resp, 'Unable to create workspace account');
+}
 
 async function getAuthHeaders(user: User, isJson = true): Promise<Record<string, string>> {
   const idToken = await user.getIdToken();
@@ -118,6 +165,8 @@ export interface ParsedUploadResponse {
 export interface AnalyzeUploadApiResponse {
   analysis: {
     summary: string;
+    keyPoints: string[];
+    suggestedQuestions: string[];
     topics: string[];
     problems: string[];
     solutions: string[];
@@ -146,6 +195,7 @@ export interface AnalyzeUploadApiResponse {
     recommendedInvestigation: string;
     supportingExcerpt: string;
     historicalPageNumber: number;
+    aiProviders?: AiProviderAttribution;
   }>;
   contradictions: Array<{
     newDecisionIndex: number;
@@ -194,6 +244,19 @@ export async function parseDocumentFileApi(
   user: User,
   file: File,
 ): Promise<ParsedUploadResponse> {
+  if (isLocalSessionUser(user)) {
+    const rawText = await file.text();
+    const ext = (file.name.split('.').pop() || '').toLowerCase();
+    const sourceType: SourceType =
+      ext === 'md' ? 'md' : ext === 'pdf' ? 'pdf' : 'txt';
+    return {
+      extractedText: rawText,
+      pages: [{ pageNumber: 1, text: rawText }],
+      pageCount: 1,
+      sourceType,
+      sourceName: file.name,
+    };
+  }
   const headers = await getAuthHeaders(user, false);
   const formData = new FormData();
   formData.append('file', file);
@@ -243,6 +306,12 @@ export async function processDocumentUploadApi(
   return {
     analysis: {
       summary: typeof rawAnalysis?.summary === 'string' ? rawAnalysis.summary : '',
+      keyPoints: Array.isArray(rawAnalysis?.keyPoints)
+        ? rawAnalysis.keyPoints.map((k) => String(k)).filter(Boolean)
+        : [],
+      suggestedQuestions: Array.isArray(rawAnalysis?.suggestedQuestions)
+        ? rawAnalysis.suggestedQuestions.map((q) => String(q)).filter(Boolean)
+        : [],
       topics: Array.isArray(rawAnalysis?.topics)
         ? rawAnalysis.topics.map((t) => String(t)).filter(Boolean)
         : [],
@@ -284,6 +353,9 @@ export async function askMemoryApi(
     history?: Array<{ role: 'user' | 'assistant'; content: string }>;
   },
 ): Promise<AskApiResponse> {
+  if (isLocalSessionUser(user)) {
+    return localAskMemory(payload);
+  }
   const headers = await getAuthHeaders(user, true);
   const resp = await fetch('/api/ask', {
     method: 'POST',
@@ -495,4 +567,145 @@ export async function deleteDocumentArtifactsRestApi(
   );
   await parseJsonResponse<{ ok: boolean }>(resp, 'Failed to remove document artifacts');
 }
+
+export interface AiStatusResponse {
+  gemini: {
+    configured: boolean;
+    generationModel: string;
+    reasoningModel: string;
+    embeddingModel: string;
+    fallbackModels: string[];
+    activeCooldownCount: number;
+  };
+  adaption: {
+    configured: boolean;
+    enabled: boolean;
+    available: boolean;
+    baseUrl: string;
+    configuredModel: string;
+    resolvedModel: string | null;
+    availableModels: string[];
+    lastSuccessAt: string | null;
+    lastCheckedAt: string | null;
+    lastError: string | null;
+  };
+  checkedAt: string;
+}
+
+export interface AiConnectionTestResponse {
+  gemini: {
+    ok: boolean;
+    configured: boolean;
+    model: string;
+    message: string;
+    checkedAt: string;
+  } | null;
+  adaption: {
+    ok: boolean;
+    configured: boolean;
+    enabled: boolean;
+    model: string | null;
+    availableModels: string[];
+    message: string;
+    checkedAt: string;
+  } | null;
+  status: AiStatusResponse;
+}
+
+export async function fetchAiStatusApi(user: User): Promise<AiStatusResponse> {
+  if (isLocalSessionUser(user)) {
+    return localFetchHealthAsAiStatus();
+  }
+  const headers = await getAuthHeaders(user, false);
+  const resp = await fetch('/api/ai/status', { method: 'GET', headers });
+  return parseJsonResponse<AiStatusResponse>(resp, 'Failed to fetch AI service status');
+}
+
+export async function testAiConnectionApi(
+  user: User,
+  provider: 'all' | 'gemini' | 'adaption' = 'all',
+): Promise<AiConnectionTestResponse> {
+  if (isLocalSessionUser(user)) {
+    const status = await localFetchHealthAsAiStatus();
+    return {
+      gemini: {
+        ok: status.gemini.configured,
+        configured: status.gemini.configured,
+        model: status.gemini.generationModel,
+        message: status.gemini.configured
+          ? 'Gemini configured on server.'
+          : 'Local preview session active (Gemini API key not configured on server).',
+        checkedAt: status.checkedAt,
+      },
+      adaption: {
+        ok: status.adaption.available,
+        configured: status.adaption.configured,
+        enabled: status.adaption.enabled,
+        model: status.adaption.resolvedModel,
+        availableModels: status.adaption.availableModels,
+        message: status.adaption.configured
+          ? 'Adaption configured on server.'
+          : 'Optional Adaption key not configured.',
+        checkedAt: status.checkedAt,
+      },
+      status,
+    };
+  }
+  const headers = await getAuthHeaders(user, true);
+  const resp = await fetch('/api/ai/test-connection', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ provider }),
+  });
+  return parseJsonResponse<AiConnectionTestResponse>(resp, 'AI connection test failed');
+}
+
+export async function fetchOnboardingSummaryApi(
+  user: User,
+  workspaceId: string,
+): Promise<OnboardingGuide> {
+  if (isLocalSessionUser(user)) {
+    return localBuildOnboardingGuide(workspaceId);
+  }
+  const headers = await getAuthHeaders(user, true);
+  const resp = await fetch('/api/onboarding/summary', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ workspaceId }),
+  });
+  return parseJsonResponse<OnboardingGuide>(resp, 'Failed to build onboarding summary');
+}
+
+export async function fetchUserPreferencesRestApi(
+  user: User,
+): Promise<{
+  themePreference?: ThemeMode;
+  notificationPreferences?: NotificationPreferences;
+  displayName?: string;
+} | null> {
+  const headers = await getAuthHeaders(user, false);
+  const resp = await fetch('/api/user/preferences', { method: 'GET', headers });
+  const data = await parseJsonResponse<{
+    profile: {
+      themePreference?: ThemeMode;
+      notificationPreferences?: NotificationPreferences;
+      displayName?: string;
+    } | null;
+  }>(resp, 'Failed to load preferences');
+  return data.profile;
+}
+
+export async function saveUserPreferencesRestApi(
+  user: User,
+  updates: UserPreferences,
+): Promise<void> {
+  const headers = await getAuthHeaders(user, true);
+  const resp = await fetch('/api/user/preferences', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(updates),
+  });
+  await parseJsonResponse<{ ok: boolean }>(resp, 'Failed to save preferences');
+}
+
 

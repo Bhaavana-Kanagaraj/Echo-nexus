@@ -1,12 +1,12 @@
 # ECHO NEXUS — Firestore Security Specification (Phase 0)
 
 ## 1. Data Invariants
-1. **Strict Workspace Isolation**: Every document, knowledge unit, decision, discovery, graph node, graph edge, and activity event belongs to an existing `/workspaces/{workspaceId}` and can only be read or mutated by verified members of that workspace.
-2. **PII Isolation**: User email addresses reside strictly in `/users/{userId}` and are readable and writable only by `request.auth.uid == userId`.
+1. **Strict Workspace Isolation**: Every document, knowledge unit, decision, contradiction, discovery, graph node, graph edge, and activity event belongs to an existing `/workspaces/{workspaceId}` and can only be read or mutated by verified members of that workspace.
+2. **PII Isolation**: User email addresses and account preferences reside strictly in `/users/{userId}` and are readable and writable only by `request.auth.uid == userId`.
 3. **Identity Integrity**: Every created document must bind `ownerId == request.auth.uid`, and `ownerId` + `workspaceId` + `createdAt` are immutable once created.
 4. **Temporal Integrity**: All `createdAt` and `updatedAt` timestamps must equal `request.time`.
 5. **Verified Identity**: All writes require an authenticated user with `request.auth.token.email_verified == true`.
-6. **Path & Size Hardening**: All document IDs match `^[a-zA-Z0-9_\-]+$` (max 128 chars), and every string and array enforces explicit size bounds.
+6. **Path & Size Hardening**: All document IDs match `^[a-zA-Z0-9_\-]+$` (max 128 chars), and every string, list, and status enum (including discovery feedback, reviewed conflict alerts, and AI provider metadata) enforces explicit field-allowlists and size bounds.
 
 ## 2. The "Dirty Dozen" Adversarial Payloads
 1. **Unauthenticated Write**: Creating a document in `/workspaces/ws1/documents/doc1` without `request.auth`. -> `PERMISSION_DENIED`.

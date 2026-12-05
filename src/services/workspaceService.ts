@@ -32,10 +32,13 @@ import type {
   GraphEdgeRecord,
   GraphNodeRecord,
   IndexingStatus,
+  NotificationPreferences,
   ProcessingStatus,
   RadarDiscovery,
   RadarScanStatus,
   SourceType,
+  ThemeMode,
+  UserPreferences,
   VaultDocument,
   Workspace,
 } from '../types/echo.ts';
@@ -50,14 +53,34 @@ import {
   fetchDashboardApi,
   fetchDecisionsApi,
   fetchRadarApi,
+  fetchUserPreferencesRestApi,
   fetchWorkspaceCollectionsRestApi,
   processDocumentUploadApi,
   saveConversationRestApi,
+  saveUserPreferencesRestApi,
   scanRadarApi,
   setDefaultWorkspaceRestApi,
   type AnalyzeUploadApiResponse,
   type ClientRestBatchOp,
 } from './apiService.ts';
+import {
+  isLocalSessionUser,
+  isLocalWorkspaceId,
+  localCreateWorkspace,
+  localDeleteConversation,
+  localDeleteDocument,
+  localEnsureUserAndWorkspaces,
+  localIngestDocument,
+  localLoadUserPreferences,
+  localLoadWorkspaceData,
+  localSaveConversation,
+  localSaveUserPreferences,
+  localScanRadar,
+  localSetDefaultWorkspace,
+  localUpdateContradictionStatus,
+  localUpdateDecisionStatus,
+  localUpdateDiscoveryStatus,
+} from '../lib/localFallback.ts';
 
 function createId(prefix: string): string {
   const rand = Math.random().toString(36).slice(2, 10);
@@ -101,7 +124,10 @@ export function normalizeVaultDocument(docItem: VaultDocument): VaultDocument {
     ...docItem,
     title: String(docItem.title || 'Untitled Document'),
     projectName: String(docItem.projectName || 'General'),
+    description: typeof docItem.description === 'string' ? docItem.description : '',
     summary: typeof docItem.summary === 'string' ? docItem.summary : '',
+    keyPoints: normalizeStringArray(docItem.keyPoints),
+    suggestedQuestions: normalizeStringArray(docItem.suggestedQuestions),
     extractedText: typeof docItem.extractedText === 'string' ? docItem.extractedText : '',
     topics: normalizeStringArray(docItem.topics),
     problems: normalizeStringArray(docItem.problems),
@@ -117,6 +143,8 @@ function normalizeAnalysisPayload(
   const obj = raw && typeof raw === 'object' ? raw : ({} as Partial<AnalyzeUploadApiResponse['analysis']>);
   return {
     summary: typeof obj.summary === 'string' ? obj.summary : '',
+    keyPoints: normalizeStringArray(obj.keyPoints),
+    suggestedQuestions: normalizeStringArray(obj.suggestedQuestions),
     topics: normalizeStringArray(obj.topics),
     problems: normalizeStringArray(obj.problems),
     solutions: normalizeStringArray(obj.solutions),
@@ -174,6 +202,9 @@ export async function ensureUserAndWorkspaces(user: User): Promise<{
   workspaces: Workspace[];
   defaultWorkspaceId: string;
 }> {
+  if (isLocalSessionUser(user)) {
+    return localEnsureUserAndWorkspaces(user);
+  }
   const userPath = `users/${user.uid}`;
   let defaultWorkspaceId = '';
 
@@ -256,6 +287,9 @@ export async function createWorkspace(
   name: string,
   isDemo = false,
 ): Promise<Workspace> {
+  if (isLocalSessionUser(user)) {
+    return localCreateWorkspace(user, name, isDemo);
+  }
   const wsId = createId('ws');
   const cleanName = name.trim().slice(0, 100) || 'New Workspace';
 
@@ -301,6 +335,10 @@ export async function setDefaultWorkspace(
   workspaceId: string,
   user?: User,
 ): Promise<void> {
+  if ((user && isLocalSessionUser(user)) || isLocalWorkspaceId(workspaceId) || uid.startsWith('local_')) {
+    localSetDefaultWorkspace(workspaceId);
+    return;
+  }
   try {
     await withFirestoreRetry(() =>
       updateDoc(doc(db, 'users', uid), {
@@ -333,6 +371,9 @@ export async function loadWorkspaceData(
   workspaceId: string,
   user?: User,
 ): Promise<WorkspaceSnapshotData> {
+  if ((user && isLocalSessionUser(user)) || isLocalWorkspaceId(workspaceId)) {
+    return localLoadWorkspaceData(workspaceId, user?.uid || 'local_user');
+  }
   try {
     const toMillis = (val: unknown): number => {
       if (typeof val === 'string') {
@@ -493,6 +534,7 @@ export interface IngestInput {
   sourceType: SourceType;
   sourceName: string;
   sourceId?: string;
+  description?: string;
   allowDuplicate?: boolean;
   reuseDocumentId?: string;
   extractedText: string;
@@ -604,6 +646,21 @@ async function cleanupDocumentArtifactsOnly(
 }
 
 export async function ingestDocument(input: IngestInput): Promise<IngestResult> {
+  if (isLocalSessionUser(input.user) || isLocalWorkspaceId(input.workspaceId)) {
+    return localIngestDocument({
+      user: input.user,
+      workspaceId: input.workspaceId,
+      title: input.title,
+      projectName: input.projectName,
+      documentType: input.documentType,
+      contentDate: input.contentDate,
+      sourceType: input.sourceType,
+      sourceName: input.sourceName,
+      extractedText: input.extractedText,
+      pages: input.pages,
+      skipRadar: input.skipRadar,
+    });
+  }
   const cleanTitle = input.title.trim().slice(0, 200);
   const cleanProject = input.projectName.trim().slice(0, 100);
   const cleanText = input.extractedText.trim().slice(0, 110000);
@@ -659,7 +716,10 @@ export async function ingestDocument(input: IngestInput): Promise<IngestResult> 
       sourceId: cleanSourceId,
       contentHash,
       extractedText: cleanText,
+      description: String(input.description || '').trim().slice(0, 990),
       summary: '',
+      keyPoints: [] as string[],
+      suggestedQuestions: [] as string[],
       topics: [] as string[],
       problems: [] as string[],
       solutions: [] as string[],
@@ -714,7 +774,10 @@ export async function ingestDocument(input: IngestInput): Promise<IngestResult> 
       sourceId: cleanSourceId,
       contentHash,
       extractedText: cleanText,
+      description: String(input.description || '').trim().slice(0, 990),
       summary: '',
+      keyPoints: [] as string[],
+      suggestedQuestions: [] as string[],
       topics: [] as string[],
       problems: [] as string[],
       solutions: [] as string[],
@@ -875,6 +938,8 @@ export async function ingestDocument(input: IngestInput): Promise<IngestResult> 
 
   const docUpdateFields = {
     summary: safeAnalysis.summary.slice(0, 3900),
+    keyPoints: safeAnalysis.keyPoints.slice(0, 10).map((s) => String(s).slice(0, 280)),
+    suggestedQuestions: safeAnalysis.suggestedQuestions.slice(0, 6).map((s) => String(s).slice(0, 220)),
     topics: safeAnalysis.topics.slice(0, 15).map((s) => String(s).slice(0, 120)),
     problems: safeAnalysis.problems.slice(0, 15).map((s) => String(s).slice(0, 400)),
     solutions: safeAnalysis.solutions.slice(0, 15).map((s) => String(s).slice(0, 400)),
@@ -1150,6 +1215,8 @@ export async function ingestDocument(input: IngestInput): Promise<IngestResult> 
         similarityScore: Math.max(0, Math.min(1, Number(disc.similarityScore || 0.75))),
         acknowledged: false,
         alertStatus: 'new',
+        feedback: 'none',
+        ...(disc.aiProviders ? { aiProviders: disc.aiProviders } : {}),
       },
       ['createdAt', 'updatedAt'],
     );
@@ -1214,6 +1281,9 @@ export async function runRadarRescanForDocument(
   workspaceId: string,
   docRecord: VaultDocument,
 ): Promise<number> {
+  if (isLocalSessionUser(user) || isLocalWorkspaceId(workspaceId)) {
+    return localScanRadar(workspaceId, docRecord);
+  }
   const data = await scanRadarApi(user, {
     workspaceId,
     documentId: docRecord.id,
@@ -1265,6 +1335,8 @@ export async function runRadarRescanForDocument(
         similarityScore: Math.max(0, Math.min(1, Number(disc.similarityScore || 0.75))),
         acknowledged: false,
         alertStatus: 'new',
+        feedback: 'none',
+        ...(disc.aiProviders ? { aiProviders: disc.aiProviders } : {}),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -1320,6 +1392,10 @@ export async function deleteDocumentAndArtifacts(
   workspaceId: string,
   docRecord: VaultDocument,
 ): Promise<void> {
+  if (isLocalSessionUser(user) || isLocalWorkspaceId(workspaceId)) {
+    localDeleteDocument(workspaceId, docRecord.id);
+    return;
+  }
   try {
     const [unitsDocs, decDocs, contraDocs, discDocs, nodesDocs, edgesDocs] = await Promise.all([
       listAllWorkspaceDocs(workspaceId, 'knowledgeUnits'),
@@ -1419,6 +1495,7 @@ export interface ReplaceDocumentInput {
   projectName: string;
   documentType: DocumentType;
   contentDate: string;
+  description?: string;
   sourceType: SourceType;
   sourceName: string;
   sourceId?: string;
@@ -1435,6 +1512,7 @@ export async function replaceDocument(input: ReplaceDocumentInput): Promise<Inge
     projectName: input.projectName,
     documentType: input.documentType,
     contentDate: input.contentDate,
+    description: input.description,
     sourceType: input.sourceType,
     sourceName: input.sourceName,
     sourceId: input.sourceId || input.existingDoc.sourceId,
@@ -1461,6 +1539,7 @@ export async function retryDocumentAiAnalysis(
     projectName: existingDoc.projectName,
     documentType: existingDoc.documentType,
     contentDate: existingDoc.contentDate,
+    description: existingDoc.description,
     sourceType: existingDoc.sourceType,
     sourceName: existingDoc.sourceName || 'document.txt',
     sourceId: existingDoc.sourceId,
@@ -1475,15 +1554,43 @@ export async function retryDocumentAiAnalysis(
 export async function updateDiscoveryStatus(
   workspaceId: string,
   discoveryId: string,
-  alertStatus: 'new' | 'reviewed' | 'dismissed',
+  alertStatus: 'new' | 'reviewed' | 'helpful' | 'dismissed',
+  user?: User,
+  feedback?: 'helpful' | 'not_helpful' | 'none',
 ): Promise<void> {
+  if ((user && isLocalSessionUser(user)) || isLocalWorkspaceId(workspaceId)) {
+    localUpdateDiscoveryStatus(workspaceId, discoveryId, alertStatus, feedback);
+    return;
+  }
+  const payload: Record<string, unknown> = {
+    acknowledged: alertStatus !== 'new',
+    alertStatus,
+  };
+  if (feedback !== undefined) {
+    payload.feedback = feedback;
+  }
   try {
-    await updateDoc(doc(db, `workspaces/${workspaceId}/discoveries`, discoveryId), {
-      acknowledged: alertStatus !== 'new',
-      alertStatus,
-      updatedAt: serverTimestamp(),
-    });
+    await withFirestoreRetry(() =>
+      updateDoc(doc(db, `workspaces/${workspaceId}/discoveries`, discoveryId), {
+        ...payload,
+        updatedAt: serverTimestamp(),
+      }),
+    );
   } catch (error) {
+    if (user && isOfflineFirestoreError(error)) {
+      await commitWorkspaceBatchRestApi(user, workspaceId, [
+        {
+          type: 'update',
+          collectionPath: 'discoveries',
+          docId: discoveryId,
+          data: payload,
+          serverTimestampFields: ['updatedAt'],
+          updateMaskFields: Object.keys(payload),
+          existsPrecondition: true,
+        },
+      ]);
+      return;
+    }
     handleFirestoreError(
       error,
       OperationType.UPDATE,
@@ -1497,6 +1604,10 @@ export async function updateDecisionStatus(
   decisionId: string,
   status: 'active' | 'superseded' | 'historical',
 ): Promise<void> {
+  if (isLocalWorkspaceId(workspaceId)) {
+    localUpdateDecisionStatus(workspaceId, decisionId, status);
+    return;
+  }
   try {
     await updateDoc(doc(db, `workspaces/${workspaceId}/decisions`, decisionId), {
       status,
@@ -1513,13 +1624,33 @@ export async function updateDecisionStatus(
 export async function updateContradictionStatus(
   workspaceId: string,
   contradictionId: string,
-  status: 'open' | 'resolved',
+  status: 'open' | 'reviewed' | 'resolved',
+  user?: User,
 ): Promise<void> {
+  if ((user && isLocalSessionUser(user)) || isLocalWorkspaceId(workspaceId)) {
+    localUpdateContradictionStatus(workspaceId, contradictionId, status);
+    return;
+  }
   try {
-    await updateDoc(doc(db, `workspaces/${workspaceId}/contradictions`, contradictionId), {
-      status,
-    });
+    await withFirestoreRetry(() =>
+      updateDoc(doc(db, `workspaces/${workspaceId}/contradictions`, contradictionId), {
+        status,
+      }),
+    );
   } catch (error) {
+    if (user && isOfflineFirestoreError(error)) {
+      await commitWorkspaceBatchRestApi(user, workspaceId, [
+        {
+          type: 'update',
+          collectionPath: 'contradictions',
+          docId: contradictionId,
+          data: { status },
+          updateMaskFields: ['status'],
+          existsPrecondition: true,
+        },
+      ]);
+      return;
+    }
     handleFirestoreError(
       error,
       OperationType.UPDATE,
@@ -1536,6 +1667,9 @@ export async function saveConversation(params: {
   projectFilter: string;
   messages: AskMessage[];
 }): Promise<string> {
+  if (isLocalSessionUser(params.user) || isLocalWorkspaceId(params.workspaceId)) {
+    return localSaveConversation(params);
+  }
   const convId = params.conversationId || createId('conv');
   const convRef = doc(db, `workspaces/${params.workspaceId}/conversations`, convId);
   const cleanTitle = (params.title || 'Organizational Query').trim().slice(0, 190);
@@ -1554,6 +1688,9 @@ export async function saveConversation(params: {
     }
     if (m.scopeMismatch) {
       base.scopeMismatch = m.scopeMismatch;
+    }
+    if (m.feedback === 'helpful' || m.feedback === 'not_helpful') {
+      base.feedback = m.feedback;
     }
     return base;
   });
@@ -1607,6 +1744,10 @@ export async function deleteConversation(
   conversationId: string,
   user?: User,
 ): Promise<void> {
+  if ((user && isLocalSessionUser(user)) || isLocalWorkspaceId(workspaceId)) {
+    localDeleteConversation(workspaceId, conversationId);
+    return;
+  }
   try {
     await withFirestoreRetry(() =>
       deleteDoc(doc(db, `workspaces/${workspaceId}/conversations`, conversationId)),
@@ -1652,3 +1793,102 @@ export async function seedNexoraDemoWorkspace(
 
   return ws;
 }
+
+export const DEFAULT_NOTIFICATION_PREFS: NotificationPreferences = {
+  smartDiscoveries: true,
+  documentUploads: true,
+  conflictAlerts: true,
+};
+
+export async function loadUserPreferences(
+  user: User,
+): Promise<{
+  themePreference?: ThemeMode;
+  notificationPreferences: NotificationPreferences;
+  displayName?: string;
+}> {
+  if (isLocalSessionUser(user)) {
+    return localLoadUserPreferences();
+  }
+  try {
+    const snap = await withFirestoreRetry(() => getDoc(doc(db, 'users', user.uid)));
+    if (snap.exists()) {
+      const data = snap.data() as {
+        themePreference?: ThemeMode;
+        notificationPreferences?: Partial<NotificationPreferences>;
+        displayName?: string;
+      };
+      return {
+        themePreference: data.themePreference,
+        displayName: data.displayName,
+        notificationPreferences: {
+          ...DEFAULT_NOTIFICATION_PREFS,
+          ...(data.notificationPreferences || {}),
+        },
+      };
+    }
+  } catch (err) {
+    if (isOfflineFirestoreError(err)) {
+      const profile = await fetchUserPreferencesRestApi(user).catch(() => null);
+      if (profile) {
+        return {
+          themePreference: profile.themePreference,
+          displayName: profile.displayName,
+          notificationPreferences: {
+            ...DEFAULT_NOTIFICATION_PREFS,
+            ...(profile.notificationPreferences || {}),
+          },
+        };
+      }
+    }
+  }
+  return { notificationPreferences: { ...DEFAULT_NOTIFICATION_PREFS } };
+}
+
+export async function saveUserPreferences(
+  user: User,
+  updates: UserPreferences,
+): Promise<void> {
+  if (isLocalSessionUser(user)) {
+    localSaveUserPreferences(user, updates);
+    return;
+  }
+  const cleanUpdates: Record<string, unknown> = {};
+  if (typeof updates.displayName === 'string' && updates.displayName.trim()) {
+    cleanUpdates.displayName = updates.displayName.trim().slice(0, 120);
+  }
+  if (updates.themePreference === 'light' || updates.themePreference === 'dark') {
+    cleanUpdates.themePreference = updates.themePreference;
+  }
+  if (updates.notificationPreferences) {
+    cleanUpdates.notificationPreferences = {
+      smartDiscoveries: Boolean(updates.notificationPreferences.smartDiscoveries),
+      documentUploads: Boolean(updates.notificationPreferences.documentUploads),
+      conflictAlerts: Boolean(updates.notificationPreferences.conflictAlerts),
+      ...(updates.notificationPreferences.lastNotificationsReadAt
+        ? {
+            lastNotificationsReadAt: String(
+              updates.notificationPreferences.lastNotificationsReadAt,
+            ).slice(0, 64),
+          }
+        : {}),
+    };
+  }
+  if (Object.keys(cleanUpdates).length === 0) return;
+
+  try {
+    await withFirestoreRetry(() =>
+      updateDoc(doc(db, 'users', user.uid), {
+        ...cleanUpdates,
+        updatedAt: serverTimestamp(),
+      }),
+    );
+  } catch (err) {
+    if (isOfflineFirestoreError(err)) {
+      await saveUserPreferencesRestApi(user, cleanUpdates as UserPreferences);
+      return;
+    }
+    handleFirestoreError(err, OperationType.UPDATE, `users/${user.uid}`);
+  }
+}
+
