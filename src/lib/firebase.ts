@@ -13,6 +13,11 @@ export const db = initializeFirestore(
   firebaseConfig.firestoreDatabaseId,
 );
 export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
+export const isFirebaseConfigured = Boolean(
+  firebaseConfig?.apiKey &&
+    firebaseConfig?.projectId &&
+    firebaseConfig.projectId !== 'remixed-project-id',
+);
 export const isGoogleSignInConfigured = Boolean(
   firebaseConfig.oAuthClientId && firebaseConfig.oAuthClientId.trim().length > 0,
 );

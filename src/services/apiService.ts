@@ -24,6 +24,7 @@ import {
   isLocalSessionUser,
   localAskMemory,
   localBuildOnboardingGuide,
+  localFetchConnections,
   localFetchHealthAsAiStatus,
 } from '../lib/localFallback.ts';
 
@@ -116,28 +117,100 @@ function sanitizeClientErrorMessage(rawMessage: string, retryAfterSeconds?: numb
   return parsedText;
 }
 
-async function parseJsonResponse<T>(resp: Response, fallbackMessage: string): Promise<T> {
-  const data = (await resp.json().catch(() => ({}))) as T & {
+function isPlainObject(val: unknown): val is Record<string, unknown> {
+  return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
+}
+
+function createHttpError(
+  message: string,
+  meta: {
+    status?: number;
+    code?: string;
+    quotaKind?: string;
+    retryAfterSeconds?: number | null;
+  } = {},
+): Error & {
+  status?: number;
+  code?: string;
+  quotaKind?: string;
+  retryAfterSeconds?: number | null;
+} {
+  const err = new Error(message) as Error & {
+    status?: number;
+    code?: string;
+    quotaKind?: string;
+    retryAfterSeconds?: number | null;
+  };
+  if (meta.status !== undefined) err.status = meta.status;
+  if (meta.code) err.code = meta.code;
+  if (meta.quotaKind) err.quotaKind = meta.quotaKind;
+  if (meta.retryAfterSeconds !== undefined) err.retryAfterSeconds = meta.retryAfterSeconds;
+  return err;
+}
+
+export async function parseJsonResponse<T>(resp: Response, fallbackMessage: string): Promise<T> {
+  const rawText = await resp.text().catch(() => '');
+  const trimmed = rawText.trim();
+
+  if (!trimmed) {
+    throw createHttpError(
+      resp.ok
+        ? `${fallbackMessage}: server returned an empty response body.`
+        : `${fallbackMessage} (${resp.status}).`,
+      { status: resp.ok ? 502 : resp.status },
+    );
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    const looksLikeHtml = /<(!doctype|html|head|body)\b/i.test(trimmed);
+    if (looksLikeHtml) {
+      if (/forbidden|access denied/i.test(trimmed)) {
+        throw createHttpError(
+          `${fallbackMessage}: access denied (403 Forbidden). Please confirm your account email is verified and you have workspace access.`,
+          { status: 403 },
+        );
+      }
+      throw createHttpError(
+        `${fallbackMessage}: the server proxy returned an HTML error page instead of JSON (upstream service unavailable).`,
+        { status: resp.ok ? 503 : resp.status },
+      );
+    }
+    throw createHttpError(
+      `${fallbackMessage}: received non-JSON response (${resp.status}).`,
+      { status: resp.ok ? 502 : resp.status },
+    );
+  }
+
+  if (!isPlainObject(parsed)) {
+    throw createHttpError(`${fallbackMessage}: expected a JSON object response.`, {
+      status: resp.ok ? 502 : resp.status,
+    });
+  }
+
+  const data = parsed as T & {
     error?: string;
     code?: string;
     quotaKind?: string;
     retryAfterSeconds?: number | null;
   };
+
   if (!resp.ok) {
-    const rawMsg = data.error || `${fallbackMessage} (${resp.status}).`;
+    const rawMsg =
+      typeof data.error === 'string' && data.error.trim()
+        ? data.error
+        : `${fallbackMessage} (${resp.status}).`;
     const cleanMsg = sanitizeClientErrorMessage(rawMsg, data.retryAfterSeconds);
-    const err = new Error(cleanMsg) as Error & {
-      status?: number;
-      code?: string;
-      quotaKind?: string;
-      retryAfterSeconds?: number | null;
-    };
-    err.status = resp.status;
-    if (data.code) err.code = data.code;
-    if (data.quotaKind) err.quotaKind = data.quotaKind;
-    if (data.retryAfterSeconds !== undefined) err.retryAfterSeconds = data.retryAfterSeconds;
-    throw err;
+    throw createHttpError(cleanMsg, {
+      status: resp.status,
+      code: data.code,
+      quotaKind: data.quotaKind,
+      retryAfterSeconds: data.retryAfterSeconds,
+    });
   }
+
   return data;
 }
 
@@ -228,6 +301,155 @@ export interface AskApiResponse {
   citations: Citation[];
 }
 
+export function validateParsedUploadResponse(raw: unknown): ParsedUploadResponse {
+  if (!isPlainObject(raw)) {
+    throw new Error('File parser service returned an invalid response.');
+  }
+  const missing: string[] = [];
+  if (typeof raw.extractedText !== 'string' || raw.extractedText.trim().length === 0) {
+    missing.push('extractedText');
+  }
+  if (!Array.isArray(raw.pages) || raw.pages.length === 0) {
+    missing.push('pages');
+  }
+  if (missing.length > 0) {
+    throw new Error(
+      `File parser service returned an incomplete response (missing: ${missing.join(', ')}).`,
+    );
+  }
+  const pages = (raw.pages as Array<{ pageNumber?: unknown; text?: unknown }>)
+    .map((p, idx) => ({
+      pageNumber: Math.max(1, Math.round(Number(p?.pageNumber) || idx + 1)),
+      text: String(p?.text || '').trim(),
+    }))
+    .filter((p) => p.text.length > 0);
+  if (pages.length === 0) {
+    throw new Error('Uploaded file did not contain any non-empty readable pages.');
+  }
+  const rawSourceType = String(raw.sourceType || 'txt');
+  const sourceType: SourceType =
+    rawSourceType === 'pdf' || rawSourceType === 'md' || rawSourceType === 'transcript'
+      ? rawSourceType
+      : 'txt';
+  return {
+    extractedText: String(raw.extractedText).trim(),
+    pages,
+    pageCount: Math.max(1, Math.round(Number(raw.pageCount) || pages.length)),
+    sourceType,
+    sourceName: String(raw.sourceName || 'uploaded-document.txt').slice(0, 200),
+  };
+}
+
+export function validateAnalyzeUploadResponse(
+  raw: unknown,
+  fallbackContext: {
+    contentHash: string;
+    contentDate: string;
+    pageCount: number;
+  },
+): AnalyzeUploadApiResponse {
+  if (!isPlainObject(raw)) {
+    throw new Error('Document ingestion service returned an incomplete response (empty payload).');
+  }
+
+  const missing: string[] = [];
+  if (!isPlainObject(raw.analysis)) {
+    missing.push('analysis');
+  }
+  if (!Array.isArray(raw.knowledgeUnits) || raw.knowledgeUnits.length === 0) {
+    missing.push('knowledgeUnits');
+  }
+  if (!Array.isArray(raw.discoveries)) {
+    missing.push('discoveries');
+  }
+  if (!Array.isArray(raw.contradictions)) {
+    missing.push('contradictions');
+  }
+  if (typeof raw.contentHash !== 'string' || raw.contentHash.trim().length === 0) {
+    missing.push('contentHash');
+  }
+  if (typeof raw.pageCount !== 'number' || !Number.isFinite(raw.pageCount) || raw.pageCount < 1) {
+    missing.push('pageCount');
+  }
+
+  if (missing.length > 0) {
+    throw new Error(
+      `Document ingestion service returned an incomplete response (missing or invalid: ${missing.join(', ')}).`,
+    );
+  }
+
+  const rawAnalysis = raw.analysis as Record<string, unknown>;
+  const rawUnits = raw.knowledgeUnits as Array<{
+    unitType?: unknown;
+    content?: unknown;
+    pageNumber?: unknown;
+    embedding?: unknown;
+  }>;
+
+  const validUnits = rawUnits
+    .map((u) => {
+      const unitType: 'chunk' | 'problem' | 'solution' | 'decision' =
+        u?.unitType === 'problem' || u?.unitType === 'solution' || u?.unitType === 'decision'
+          ? u.unitType
+          : 'chunk';
+      return {
+        unitType,
+        content: String(u?.content || '').trim(),
+        pageNumber: Math.max(1, Math.round(Number(u?.pageNumber) || 1)),
+        embedding: Array.isArray(u?.embedding)
+          ? u.embedding.filter((n): n is number => typeof n === 'number' && Number.isFinite(n))
+          : [],
+      };
+    })
+    .filter((u) => u.content.length > 0);
+
+  if (validUnits.length === 0) {
+    throw new Error(
+      'Document ingestion service returned an incomplete response (all knowledgeUnits were empty).',
+    );
+  }
+
+  return {
+    analysis: {
+      summary: typeof rawAnalysis.summary === 'string' ? rawAnalysis.summary : '',
+      keyPoints: Array.isArray(rawAnalysis.keyPoints)
+        ? rawAnalysis.keyPoints.map((k) => String(k)).filter(Boolean)
+        : [],
+      suggestedQuestions: Array.isArray(rawAnalysis.suggestedQuestions)
+        ? rawAnalysis.suggestedQuestions.map((q) => String(q)).filter(Boolean)
+        : [],
+      topics: Array.isArray(rawAnalysis.topics)
+        ? rawAnalysis.topics.map((t) => String(t)).filter(Boolean)
+        : [],
+      problems: Array.isArray(rawAnalysis.problems)
+        ? rawAnalysis.problems.map((p) => String(p)).filter(Boolean)
+        : [],
+      solutions: Array.isArray(rawAnalysis.solutions)
+        ? rawAnalysis.solutions.map((s) => String(s)).filter(Boolean)
+        : [],
+      decisions: Array.isArray(rawAnalysis.decisions)
+        ? (rawAnalysis.decisions as Array<Record<string, unknown>>).map((d) => ({
+            title: String(d?.title || 'Decision'),
+            decisionDate: String(d?.decisionDate || fallbackContext.contentDate),
+            reasoning: String(d?.reasoning || ''),
+            excerpt: String(d?.excerpt || ''),
+          }))
+        : [],
+    },
+    knowledgeUnits: validUnits,
+    discoveries: raw.discoveries as AnalyzeUploadApiResponse['discoveries'],
+    contradictions: raw.contradictions as AnalyzeUploadApiResponse['contradictions'],
+    contentHash: String(raw.contentHash || fallbackContext.contentHash),
+    pageCount: Math.max(1, Math.round(Number(raw.pageCount) || fallbackContext.pageCount || 1)),
+    indexingStatus: raw.indexingStatus as IndexingStatus | undefined,
+    aiAnalysisStatus: raw.aiAnalysisStatus as AiAnalysisStatus | undefined,
+    radarStatus: raw.radarStatus as RadarScanStatus | undefined,
+    aiAnalysisError: typeof raw.aiAnalysisError === 'string' ? raw.aiAnalysisError : undefined,
+    warnings: Array.isArray(raw.warnings) ? raw.warnings.map((w) => String(w)).filter(Boolean) : [],
+    radarSkippedDueToQuota: Boolean(raw.radarSkippedDueToQuota),
+  };
+}
+
 export async function fetchDashboardApi(
   user: User,
   workspaceId: string,
@@ -266,7 +488,8 @@ export async function parseDocumentFileApi(
     headers,
     body: formData,
   });
-  return parseJsonResponse<ParsedUploadResponse>(resp, 'Failed to parse uploaded file');
+  const raw = await parseJsonResponse<unknown>(resp, 'Failed to parse uploaded file');
+  return validateParsedUploadResponse(raw);
 }
 
 export async function processDocumentUploadApi(
@@ -292,56 +515,12 @@ export async function processDocumentUploadApi(
     headers,
     body: JSON.stringify(payload),
   });
-  const raw = await parseJsonResponse<Partial<AnalyzeUploadApiResponse>>(
-    resp,
-    'Document processing failed',
-  );
-  if (!raw || typeof raw !== 'object' || (!raw.analysis && !Array.isArray(raw.knowledgeUnits))) {
-    throw new Error('Document ingestion service returned an incomplete response.');
-  }
-
-  const rawAnalysis =
-    raw.analysis && typeof raw.analysis === 'object' ? raw.analysis : undefined;
-
-  return {
-    analysis: {
-      summary: typeof rawAnalysis?.summary === 'string' ? rawAnalysis.summary : '',
-      keyPoints: Array.isArray(rawAnalysis?.keyPoints)
-        ? rawAnalysis.keyPoints.map((k) => String(k)).filter(Boolean)
-        : [],
-      suggestedQuestions: Array.isArray(rawAnalysis?.suggestedQuestions)
-        ? rawAnalysis.suggestedQuestions.map((q) => String(q)).filter(Boolean)
-        : [],
-      topics: Array.isArray(rawAnalysis?.topics)
-        ? rawAnalysis.topics.map((t) => String(t)).filter(Boolean)
-        : [],
-      problems: Array.isArray(rawAnalysis?.problems)
-        ? rawAnalysis.problems.map((p) => String(p)).filter(Boolean)
-        : [],
-      solutions: Array.isArray(rawAnalysis?.solutions)
-        ? rawAnalysis.solutions.map((s) => String(s)).filter(Boolean)
-        : [],
-      decisions: Array.isArray(rawAnalysis?.decisions)
-        ? rawAnalysis.decisions.map((d) => ({
-            title: String(d?.title || 'Decision'),
-            decisionDate: String(d?.decisionDate || payload.contentDate),
-            reasoning: String(d?.reasoning || ''),
-            excerpt: String(d?.excerpt || ''),
-          }))
-        : [],
-    },
-    knowledgeUnits: Array.isArray(raw.knowledgeUnits) ? raw.knowledgeUnits : [],
-    discoveries: Array.isArray(raw.discoveries) ? raw.discoveries : [],
-    contradictions: Array.isArray(raw.contradictions) ? raw.contradictions : [],
-    contentHash: String(raw.contentHash || payload.contentHash),
-    pageCount: Math.max(1, Number(raw.pageCount || payload.pages?.length || 1)),
-    indexingStatus: raw.indexingStatus,
-    aiAnalysisStatus: raw.aiAnalysisStatus,
-    radarStatus: raw.radarStatus,
-    aiAnalysisError: raw.aiAnalysisError,
-    warnings: Array.isArray(raw.warnings) ? raw.warnings.map((w) => String(w)) : [],
-    radarSkippedDueToQuota: Boolean(raw.radarSkippedDueToQuota),
-  };
+  const raw = await parseJsonResponse<unknown>(resp, 'Document processing failed');
+  return validateAnalyzeUploadResponse(raw, {
+    contentHash: payload.contentHash,
+    contentDate: payload.contentDate,
+    pageCount: payload.pages?.length || 1,
+  });
 }
 
 export async function askMemoryApi(
@@ -356,13 +535,24 @@ export async function askMemoryApi(
   if (isLocalSessionUser(user)) {
     return localAskMemory(payload);
   }
-  const headers = await getAuthHeaders(user, true);
-  const resp = await fetch('/api/ask', {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(payload),
-  });
-  return parseJsonResponse<AskApiResponse>(resp, 'Echo Ask query failed');
+  try {
+    const headers = await getAuthHeaders(user, true);
+    const resp = await fetch('/api/ask', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+    });
+    if (resp.status === 503 || resp.status === 501) {
+      return localAskMemory(payload);
+    }
+    return await parseJsonResponse<AskApiResponse>(resp, 'Echo Ask query failed');
+  } catch (err) {
+    const status = (err as { status?: number })?.status;
+    if (status === 503 || status === 429) {
+      return localAskMemory(payload);
+    }
+    throw err;
+  }
 }
 
 export async function fetchRadarApi(
@@ -412,6 +602,9 @@ export async function fetchConnectionsApi(
   user: User,
   workspaceId: string,
 ): Promise<{ nodes: GraphNodeRecord[]; edges: GraphEdgeRecord[] }> {
+  if (isLocalSessionUser(user)) {
+    return localFetchConnections(workspaceId, user.uid);
+  }
   const headers = await getAuthHeaders(user, false);
   const resp = await fetch(`/api/connections?workspaceId=${encodeURIComponent(workspaceId)}`, {
     method: 'GET',

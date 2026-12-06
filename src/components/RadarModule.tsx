@@ -436,7 +436,7 @@ export function RadarModule({
                         className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-violet-600 dark:text-slate-300 dark:hover:text-violet-300 cursor-pointer"
                       >
                         <Network className="w-3.5 h-3.5" />
-                        <span>Explore in Echo Nexus</span>
+                        <span>Explore in Echo Graph</span>
                       </button>
                     </div>
                   </div>

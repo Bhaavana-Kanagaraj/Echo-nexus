@@ -60,6 +60,7 @@ import {
   getQuotaHealthSnapshot,
   isGeminiConfigured,
   normalizeExtractedIntelligence,
+  redactSensitiveText,
   testGeminiConnection,
   tryGenerateEmbeddings,
   type AnalyzedQuery,
@@ -94,8 +95,22 @@ function setAskCacheEntry(key: string, payload: unknown) {
   askResponseCache.set(key, { expiresAt: Date.now() + ASK_CACHE_TTL_MS, payload });
 }
 
-function handleRouteError(res: express.Response, err: unknown) {
+function logServerError(scope: string, err: unknown, context?: Record<string, string | number | boolean | undefined>) {
+  const rawMessage = err instanceof Error ? err.message : String(err || 'Unknown server error');
+  const safeMessage = redactSensitiveText(rawMessage);
+  const safeContext = context
+    ? Object.fromEntries(
+        Object.entries(context)
+          .filter(([, v]) => v !== undefined)
+          .map(([k, v]) => [k, typeof v === 'string' ? redactSensitiveText(v) : v]),
+      )
+    : undefined;
+  console.error(`[server:${scope}] ${safeMessage}`, safeContext || '');
+}
+
+function handleRouteError(res: express.Response, err: unknown, routeScope = 'route') {
   if (err instanceof GeminiQuotaError) {
+    logServerError(`${routeScope}:quota`, err, { quotaKind: err.quotaKind });
     if (err.retryAfterSeconds && err.retryAfterSeconds > 0) {
       res.setHeader('Retry-After', String(err.retryAfterSeconds));
     }
@@ -112,6 +127,7 @@ function handleRouteError(res: express.Response, err: unknown) {
   const classified = classifyGeminiError(err);
   if (classified.isQuotaOrRateLimit) {
     const quotaKind = classified.quotaKind === 'daily_quota' ? 'daily_quota' : 'rate_limit';
+    logServerError(`${routeScope}:quota`, err, { quotaKind });
     if (classified.retryAfterSeconds && classified.retryAfterSeconds > 0) {
       res.setHeader('Retry-After', String(classified.retryAfterSeconds));
     }
@@ -136,7 +152,9 @@ function handleRouteError(res: express.Response, err: unknown) {
     typeof (err as { status?: unknown }).status === 'number'
       ? (err as { status: number }).status
       : 500;
-  const message = err instanceof Error ? err.message : 'Unexpected server error.';
+  const rawMsg = err instanceof Error ? err.message : 'Unexpected server error.';
+  const message = redactSensitiveText(rawMsg);
+  logServerError(routeScope, err, { status });
   res.status(status).json({ error: message });
 }
 
@@ -338,12 +356,11 @@ export function createApiRouter(): express.Router {
     const body = (req.body || {}) as { email?: string; provider?: string };
     const cleanEmail = String(body.email || '').trim().toLowerCase();
     const provider = body.provider === 'google' ? 'google' : 'password';
-    if (provider === 'password' && (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail))) {
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
       res.status(400).json({ error: 'Please enter a valid work email address.' });
       return;
     }
-    const emailToUse = cleanEmail || 'workspace.member@echonexus.ai';
-    const inferredName = emailToUse
+    const inferredName = cleanEmail
       .split('@')[0]
       .replace(/[._-]+/g, ' ')
       .replace(/\b\w/g, (c) => c.toUpperCase())
@@ -353,9 +370,9 @@ export function createApiRouter(): express.Router {
       ok: true,
       mode: 'local-session',
       user: {
-        uid: `local_${Buffer.from(emailToUse).toString('hex').slice(0, 20)}`,
-        email: emailToUse,
-        displayName: provider === 'google' && !cleanEmail ? 'Alex Morgan' : inferredName || 'Workspace Member',
+        uid: `local_${Buffer.from(cleanEmail).toString('hex').slice(0, 20)}`,
+        email: cleanEmail,
+        displayName: inferredName || 'Workspace Member',
         emailVerified: true,
         provider,
       },
@@ -474,26 +491,19 @@ export function createApiRouter(): express.Router {
             res.status(400).json({ error: 'Unsupported file type. Upload PDF, TXT, or MD.' });
             return;
           }
-          if (ext === 'pdf') {
-            const parsed = await parsePdfBuffer(file.buffer);
-            res.json({
-              ...parsed,
-              sourceType: 'pdf',
-              sourceName: file.originalname.slice(0, 200),
-            });
-            return;
-          }
-          const rawText = file.buffer.toString('utf-8');
-          const parsed = parsePlainText(rawText);
+          const parsed =
+            ext === 'pdf'
+              ? await parsePdfBuffer(file.buffer)
+              : parsePlainText(file.buffer.toString('utf-8'));
           res.json({
             ...parsed,
-            sourceType: ext === 'md' || ext === 'markdown' ? 'md' : 'txt',
+            sourceType: ext === 'pdf' ? 'pdf' : ext === 'md' || ext === 'markdown' ? 'md' : 'txt',
             sourceName: file.originalname.slice(0, 200),
           });
           return;
         }
 
-        const body = req.body as {
+        const body = (req.body || {}) as {
           workspaceId?: string;
           documentId?: string;
           sourceId?: string;
@@ -518,10 +528,13 @@ export function createApiRouter(): express.Router {
 
         let extractedText = String(body.extractedText || '').trim();
         let pages: ParsedPage[] = Array.isArray(body.pages)
-          ? body.pages.slice(0, 120).map((p) => ({
-              pageNumber: Math.max(1, Number(p.pageNumber) || 1),
-              text: String(p.text || '').trim(),
-            }))
+          ? body.pages
+              .slice(0, 120)
+              .map((p) => ({
+                pageNumber: Math.max(1, Math.round(Number(p.pageNumber) || 1)),
+                text: String(p.text || '').trim(),
+              }))
+              .filter((p) => p.text.length > 0)
           : [];
 
         if (req.file) {
@@ -579,6 +592,10 @@ export function createApiRouter(): express.Router {
           pages = parsePlainText(extractedText).pages;
         }
         const chunks = chunkPages(pages);
+        if (chunks.length === 0) {
+          res.status(422).json({ error: 'Could not split document into searchable text chunks.' });
+          return;
+        }
 
         // 2. Decoupled AI extraction: failure/429 does NOT block document storage or chunk indexing
         let analysis = normalizeExtractedIntelligence(null, {
@@ -606,10 +623,15 @@ export function createApiRouter(): express.Router {
             contentDate,
           });
         } catch (aiErr) {
+          logServerError('upload:extractDocumentIntelligence', aiErr, {
+            workspaceId,
+            documentId,
+            projectName,
+          });
           const classified = classifyGeminiError(aiErr);
           if (aiErr instanceof GeminiQuotaError) {
             aiAnalysisStatus = 'pending';
-            aiAnalysisError = aiErr.message;
+            aiAnalysisError = redactSensitiveText(aiErr.message);
           } else if (classified.isQuotaOrRateLimit) {
             aiAnalysisStatus = 'pending';
             aiAnalysisError = formatGeminiQuotaUserMessage({
@@ -619,10 +641,10 @@ export function createApiRouter(): express.Router {
             });
           } else {
             aiAnalysisStatus = 'failed';
-            aiAnalysisError =
-              aiErr instanceof Error
-                ? `AI analysis could not complete (${aiErr.message}). Document text and page chunks are saved and indexed.`
-                : 'AI analysis could not complete. Document text and page chunks are saved and indexed.';
+            const cleanDetail = redactSensitiveText(
+              aiErr instanceof Error ? aiErr.message : 'Unknown extraction error',
+            );
+            aiAnalysisError = `AI analysis could not complete (${cleanDetail}). Document text and page chunks are saved and indexed.`;
           }
           warnings.push(aiAnalysisError);
         }
@@ -662,14 +684,46 @@ export function createApiRouter(): express.Router {
             content: `[${projectName} Solution] ${s}`,
             pageNumber: findBestPageNumber(s, pages),
           })),
-        ].slice(0, 240);
+        ]
+          .filter((u) => u.content.trim().length > 0)
+          .slice(0, 240);
 
-        const vectors = await tryGenerateEmbeddings(rawUnits.map((u) => u.content));
+        const embeddingState: {
+          failure: {
+            message: string;
+            isQuotaOrRateLimit: boolean;
+            missingApiKey: boolean;
+          } | null;
+        } = { failure: null };
+        const vectors = await tryGenerateEmbeddings(
+          rawUnits.map((u) => u.content),
+          {
+            onFailure: (details) => {
+              if (!embeddingState.failure) {
+                embeddingState.failure = details;
+              }
+            },
+          },
+        );
+        if (
+          embeddingState.failure &&
+          !embeddingState.failure.isQuotaOrRateLimit &&
+          aiAnalysisStatus === 'completed'
+        ) {
+          logServerError('upload:embeddings', new Error(embeddingState.failure.message), {
+            workspaceId,
+            documentId,
+          });
+          warnings.push(
+            `Semantic embedding generation was skipped (${redactSensitiveText(embeddingState.failure.message)}). Document was indexed for keyword and phrase search.`,
+          );
+        }
+
         const knowledgeUnits = rawUnits.map((u, idx) => ({
           unitType: u.unitType,
           content: u.content.slice(0, 7800),
-          pageNumber: u.pageNumber,
-          embedding: vectors[idx] || [],
+          pageNumber: Math.max(1, Math.round(u.pageNumber || 1)),
+          embedding: Array.isArray(vectors[idx]) ? vectors[idx] : [],
         }));
         const hasSemanticVectors = knowledgeUnits.some((u) => u.embedding.length > 0);
         const indexingStatus: 'indexed_semantic' | 'indexed_local' = hasSemanticVectors
@@ -705,22 +759,34 @@ export function createApiRouter(): express.Router {
           if (queryVectors.length === 0) {
             radarStatus = 'skipped_quota';
             warnings.push(
-              'Echo Radar cross-project comparison was skipped because embedding quota is currently unavailable. Document indexing succeeded.',
+              'Echo Radar cross-project comparison was skipped because semantic embeddings are currently unavailable. Document indexing succeeded.',
             );
           } else {
             try {
-              discoveries = await runEchoRadarComparison({
-                workspaceId,
-                idToken: auth.idToken,
-                sourceDocumentId: documentId,
-                sourceTitle: title,
-                sourceProjectName: projectName,
-                sourceProblems: safeProblems,
-                sourceText: extractedText,
-                sourceVectors: queryVectors,
-              });
+              discoveries = (
+                await runEchoRadarComparison({
+                  workspaceId,
+                  idToken: auth.idToken,
+                  sourceDocumentId: documentId,
+                  sourceTitle: title,
+                  sourceProjectName: projectName,
+                  sourceProblems: safeProblems,
+                  sourceText: extractedText,
+                  sourceVectors: queryVectors,
+                })
+              ).map((d) => ({
+                ...d,
+                currentProblem: d.currentProblem || safeProblems[0] || title,
+                historicalProblem: d.historicalProblem || `Historical precedent in ${d.historicalProjectName}`,
+                documentedSolution: d.documentedSolution || d.supportingExcerpt || 'See linked historical document.',
+                relevanceExplanation: d.relevanceExplanation || 'Semantic and historical incident overlap detected.',
+                recommendedInvestigation: d.recommendedInvestigation || `Review "${d.historicalDocumentTitle}".`,
+                supportingExcerpt: d.supportingExcerpt || d.documentedSolution || d.historicalProblem || title,
+                historicalPageNumber: Math.max(1, Math.round(d.historicalPageNumber || 1)),
+              }));
               radarStatus = 'completed';
             } catch (radarErr) {
+              logServerError('upload:echoRadar', radarErr, { workspaceId, documentId });
               if (classifyGeminiError(radarErr).isQuotaOrRateLimit) {
                 radarStatus = 'skipped_quota';
                 warnings.push(
@@ -728,10 +794,11 @@ export function createApiRouter(): express.Router {
                 );
               } else {
                 radarStatus = 'failed';
+                const cleanMsg = redactSensitiveText(
+                  radarErr instanceof Error ? radarErr.message : 'Unknown error',
+                );
                 warnings.push(
-                  radarErr instanceof Error
-                    ? `Echo Radar scan failed (${radarErr.message}). Document storage and indexing succeeded.`
-                    : 'Echo Radar scan failed. Document storage and indexing succeeded.',
+                  `Echo Radar scan failed (${cleanMsg}). Document storage and indexing succeeded.`,
                 );
               }
             }
@@ -746,50 +813,55 @@ export function createApiRouter(): express.Router {
           aiAnalysisStatus === 'completed' &&
           radarStatus !== 'skipped_quota'
         ) {
-          const existingDecisions = (
-            await fetchWorkspaceDecisions(workspaceId, auth.idToken)
-          ).filter((d) => d.documentId !== documentId);
+          try {
+            const existingDecisions = (
+              await fetchWorkspaceDecisions(workspaceId, auth.idToken)
+            ).filter((d) => d.documentId !== documentId);
 
-          if (existingDecisions.length > 0) {
-            try {
+            if (existingDecisions.length > 0) {
               contradictions = await detectDecisionContradictions({
                 newProjectName: projectName,
                 newDecisions: safeDecisions,
                 existingDecisions,
               });
-            } catch (guardianErr) {
-              if (classifyGeminiError(guardianErr).isQuotaOrRateLimit) {
-                if (radarStatus === 'skipped_no_problems') radarStatus = 'skipped_quota';
-                warnings.push(
-                  'Echo Guardian decision-consistency check was deferred due to Gemini API quota limits.',
-                );
-              } else {
-                warnings.push(
-                  guardianErr instanceof Error
-                    ? `Echo Guardian check failed (${guardianErr.message}). Document storage and indexing succeeded.`
-                    : 'Echo Guardian check failed. Document storage and indexing succeeded.',
-                );
-              }
+            }
+          } catch (guardianErr) {
+            logServerError('upload:echoGuardian', guardianErr, { workspaceId, documentId });
+            if (classifyGeminiError(guardianErr).isQuotaOrRateLimit) {
+              if (radarStatus === 'skipped_no_problems') radarStatus = 'skipped_quota';
+              warnings.push(
+                'Echo Guardian decision-consistency check was deferred due to Gemini API quota limits.',
+              );
+            } else {
+              const cleanMsg = redactSensitiveText(
+                guardianErr instanceof Error ? guardianErr.message : 'Unknown error',
+              );
+              warnings.push(
+                `Echo Guardian check failed (${cleanMsg}). Document storage and indexing succeeded.`,
+              );
             }
           }
         }
 
-        res.json({
+        const pageCount = Math.max(1, pages.length, ...pages.map((p) => p.pageNumber));
+        const responsePayload = {
           analysis,
           knowledgeUnits,
           discoveries,
           contradictions,
           contentHash,
-          pageCount: pages.length,
+          pageCount,
           indexingStatus,
           aiAnalysisStatus,
           radarStatus,
           ...(aiAnalysisError ? { aiAnalysisError } : {}),
           warnings,
           radarSkippedDueToQuota: radarStatus === 'skipped_quota',
-        });
+        };
+
+        res.json(responsePayload);
       } catch (err) {
-        handleRouteError(res, err);
+        handleRouteError(res, err, 'documents/upload');
       }
     },
   );

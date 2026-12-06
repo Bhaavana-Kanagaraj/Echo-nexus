@@ -1,0 +1,876 @@
+I have imported my updated Echo Nexus codebase from GitHub. Before we build the next modules, audit the repository and confirm that all existing work is intact and running cleanly without prompting for any GEMINI_* or Firebase environment variables (keep all `/api/...` service placeholders intact):
+
+1. Verify Existing Features & UI State:
+   - Centered Hero Opening Page (animated dark purple plexus mesh + centered "ECHO NEXUS" title + "Get Started →" button) leading sequentially to the glassmorphic "Access your workspace" Log In / Sign Up screen.
+   - Default authenticated user profile set to **"Bhaavana K"** (and editable in Settings without validation bugs).
+   - Cohesive dark obsidian theme (`#090A0F` / `#11131D` with `#7C3AED` violet accents) and Overview metrics (16 Indexed Documents, 84 Knowledge Units, 18 Historical Decisions, 106 Graph Connections, 7 Radar Discoveries).
+   - Confirm "About ECHO NEXUS" is completely removed from the sidebar and routes.
+   - Confirm **Echo Radar** (`/api/radar`) is fully interactive with status filters, project filter, search, "Check Document", and pre-populated discovery cards.
+
+2. Fix & Stabilize:
+   - If any of the above items are missing, incomplete, or throwing console/env errors, fix them immediately while preserving all other code.
+   - Give me a brief confirmation summary once the preview is ready for the next modules (Echo Timeline & Echo Guardian).Perform the following updates on Echo Nexus without adding any GEMINI_* or Firebase environment variables or direct SDK calls (keep all `/api/...` service placeholders intact):
+
+1. Update Default User Profile & Authentication Identity to "Bhaavana K":
+   - Replace all hardcoded references to "Alex" / "Alex Morgan" (`alex.morgan@nexora.ai`) across the authentication context, top header profile badge, dashboard greeting, and Settings page with default user name **"Bhaavana K"** (avatar initial **"B"**) and default email **`<your-email@gmail.com>`**.
+   - When the user logs in or signs up via the authentication screen (or clicks "Continue with Google"), preserve the user's entered name and email in the active session state (defaulting to "Bhaavana K" and `<your-email@gmail.com>` if omitted).
+   - Fix the Settings -> Profile form so both **Full Name** and **Email Address** are editable, "Save Name" / "Save Profile" properly validates the current input value (fixing the false "Please enter your full name." error), persists the updated name and email to state/localStorage, and immediately updates the top-right header badge. Also fix the overlapping header icons near the theme toggle and notification bell.
+
+2. Completely Remove "About ECHO NEXUS":
+   - Remove the "About ECHO NEXUS" navigation link/tab from the left sidebar, remove its route/view handler, and delete its component file so it no longer appears anywhere in the app.
+
+3. Verify & Complete Echo Radar:
+   - Audit the Echo Radar page, its frontend service calls (`/api/radar`), and its server/state logic.
+   - Ensure the status filter tabs (`All`, `New`, `Reviewed`, `Helpful`, `Dismissed`), project dropdown filter, search bar, and "Check Document" scan button work interactively with realistic pre-populated discovery cards (showing similarity scores like Cosine 0.73, source/target project tags, matched past postmortem evidence, and buttons to mark discoveries as `Reviewed`, `Helpful`, or `Dismissed`).
+   - Confirm in a brief summary that the profile/auth identity is updated to Bhaavana K, "About ECHO NEXUS" is removed, and Echo Radar is fully functional before we move to Echo Timeline and Echo Guardian.Act as a senior full-stack developer, Generative AI architect, Firebase engineer, software testing engineer and enterprise knowledge management specialist.
+
+Continue developing my existing ECHO NEXUS application for the TRIVORA 2026 hackathon — Project Echo: AI Organizational Memory.
+
+We have already implemented Prompts 1–9H, including application development, Firebase Authentication, Firestore, Gemini AI, Adaption AI integration, RAG, document ingestion, professional dashboard and interactive About ECHO NEXUS page.
+
+Your current task is to thoroughly audit, complete, integrate and test the following three core intelligence modules:
+
+1. Echo Radar — Proactive Historical Knowledge Discovery.
+2. Echo Timeline — Historical Decision Intelligence.
+3. Echo Guardian — Conflict and Contradiction Detection.
+
+These three modules must work together as a connected organizational intelligence system rather than independent interfaces.
+
+## 1. STRICT DEVELOPMENT INSTRUCTIONS
+
+- Inspect the existing codebase before modifying anything.
+- Do not rebuild the application.
+- Preserve the existing UI design and original ECHO NEXUS branding.
+- Preserve Firebase Authentication and Firestore.
+- Preserve existing user accounts and organizational data.
+- Preserve Gemini AI and Adaption AI integration.
+- Preserve Echo Vault, Echo Ask, Echo Nexus and About ECHO NEXUS.
+- Preserve existing working API endpoints and database schemas wherever possible.
+- Do not replace working functionality with mock data.
+- Do not hardcode demonstration results.
+- Modify only necessary files.
+- Fix incomplete functionality.
+- Maintain Google Cloud Run compatibility.
+- Never expose API keys or credentials.
+- Implement actual functionality rather than merely describing it.
+- Run tests and production build checks after implementation.
+
+## 2. AUDIT ECHO RADAR FIRST
+
+Inspect the complete existing Echo Radar implementation, including frontend, backend, database and AI services.
+
+Verify whether the following functionality is actually implemented:
+
+- Automatic triggering after document ingestion.
+- Extraction of current problems and important topics.
+- Semantic embedding generation.
+- Retrieval of relevant historical documents.
+- Cross-project knowledge discovery.
+- Exclusion of the newly uploaded document from historical matches.
+- Historical solution identification.
+- Gemini integration.
+- Actual Adaption AI integration.
+- Relevance assessment.
+- Evidence validation.
+- Source citation validation.
+- Automatic discovery generation.
+- Firestore persistence.
+- Duplicate discovery prevention.
+- Dashboard notifications.
+- Discovery filtering.
+- Helpful and Not Helpful feedback.
+- Discovery status management.
+- Error handling.
+- Loading states.
+- Empty states.
+
+Identify every feature that is incomplete, simulated, hardcoded or non-functional.
+
+Do not assume Echo Radar is complete simply because its interface exists.
+
+Fix all critical missing functionality before integrating the other modules.
+
+## 3. COMPLETE ECHO RADAR
+
+Echo Radar must automatically discover useful historical organizational knowledge without requiring the user to ask a question.
+
+Implement the following workflow:
+
+1. A user uploads a new document through Echo Vault.
+2. Extract text and document metadata.
+3. Use Gemini to identify current problems, incidents, topics, decisions and requirements.
+4. Generate embeddings using the existing embedding model.
+5. Retrieve relevant historical knowledge from the authorized workspace.
+6. Exclude the newly uploaded document from historical candidates.
+7. Identify historical problems and previously documented solutions.
+8. Send relevant current and historical evidence to Adaption AI for relevance assessment.
+9. Validate the AI-generated response against actual retrieved evidence.
+10. Check relevant historical decisions using Echo Timeline.
+11. Check possible contradictions using Echo Guardian.
+12. Generate a useful source-backed discovery.
+13. Save the discovery in Firestore.
+14. Automatically display the discovery in Echo Radar and the Dashboard.
+15. Generate a notification where the existing notification system supports it.
+
+Only generate a discovery when sufficient relevant evidence exists.
+
+Do not generate alerts for unrelated documents.
+
+Do not treat semantic similarity as a probability of correctness.
+
+### Echo Radar discovery card
+
+Each discovery must display:
+
+- Discovery title.
+- Current problem.
+- Current project.
+- Historical problem.
+- Historical project.
+- Previously documented solution.
+- Why the historical solution is relevant.
+- Suggested investigation.
+- Original supporting excerpts.
+- Current document reference.
+- Historical document reference.
+- Related historical decisions.
+- Related possible conflicts.
+- Discovery creation date.
+- AI providers that actually contributed.
+- Discovery status.
+
+### Discovery actions
+
+Implement:
+
+- View Source.
+- View Related Decisions.
+- View Possible Conflicts.
+- Explore in Echo Nexus.
+- Mark as Helpful.
+- Mark as Not Helpful.
+- Mark as Reviewed.
+- Dismiss Discovery.
+
+Ensure every button performs its intended action.
+
+Store discovery feedback and status in Firestore.
+
+Do not claim that user feedback retrains the AI unless a real training mechanism exists.
+
+## 4. VERIFY REAL ADAPTION AI INTEGRATION
+
+Adaption AI is mandatory for the hackathon.
+
+Preserve the existing Gemini AI integration.
+
+Inspect the existing Adaption service and verify:
+
+- Actual server-side API requests.
+- Correct API endpoint.
+- Secure API authentication.
+- Configurable model identifier.
+- Valid response parsing.
+- Structured JSON validation.
+- Request timeout.
+- Rate-limit handling.
+- Error handling.
+- Provider status tracking.
+
+Use the official documentation:
+
+https://docs.adaptionlabs.ai/
+
+https://docs.adaptionlabs.ai/api/
+
+Do not invent API endpoints, model identifiers or unsupported request parameters.
+
+Use Adaption AI to review:
+
+- Historical relevance.
+- Similarities between current and past problems.
+- Previously documented solutions.
+- Possible contradictions between organizational decisions.
+- Whether a historical recommendation requires further review.
+
+Send only the minimum necessary authorized evidence.
+
+Validate all returned source references.
+
+Display "Reviewed using Adaption AI" only when an actual successful Adaption API response contributed to the result.
+
+If the Adaption API key is missing or the service is unavailable, clearly report the blocker.
+
+Preserve the existing Gemini fallback, but do not present the fallback as successful Adaption integration.
+
+## 5. COMPLETE ECHO TIMELINE
+
+Inspect the existing Echo Timeline implementation.
+
+Transform Echo Timeline into a functional organizational decision history system.
+
+Whenever a new document is uploaded, automatically extract relevant decisions and their supporting context.
+
+Use structured AI extraction to identify:
+
+- Decision title.
+- Decision description.
+- Project name.
+- Decision date.
+- Decision maker, only when explicitly documented.
+- Reason for the decision.
+- Alternatives considered, where available.
+- Expected outcome.
+- Actual outcome, where documented.
+- Source document.
+- Supporting excerpt.
+- Related historical decisions.
+- Decision status supported by evidence.
+
+Do not invent dates, decision makers or outcomes.
+
+Distinguish the document upload date from the actual decision date.
+
+If a decision date is unknown, clearly display Date Unknown.
+
+### Decision evolution
+
+When a newer document changes an older decision:
+
+- Preserve the original decision.
+- Create a separate record for the newer decision.
+- Link both decisions.
+- Explain the documented reason for the change.
+- Mark the older decision as superseded only when sufficient evidence exists.
+- Preserve the complete decision history.
+
+Do not overwrite historical decisions.
+
+### Timeline interface
+
+Create a professional chronological timeline with:
+
+- Vertical timeline visualization.
+- Decision cards.
+- Project filters.
+- Date filters.
+- Decision status filters.
+- Search.
+- Expandable decision details.
+- Source document links.
+- Related decisions.
+- Related Echo Radar discoveries.
+- Related Echo Guardian conflicts.
+
+Use clear status indicators such as:
+
+- Active, when supported.
+- Historical.
+- Superseded, when supported.
+- Requires Review.
+- Status Unknown.
+
+Use actual Firestore data.
+
+Do not display fabricated decisions.
+
+## 6. COMPLETE ECHO GUARDIAN
+
+Inspect whether Echo Guardian currently exists as a real functional module or only as a placeholder.
+
+Implement a functional AI-powered organizational conflict detection system.
+
+Echo Guardian must identify possible contradictions, outdated recommendations and incompatible decisions across organizational documents.
+
+Automatically trigger conflict analysis after new document ingestion.
+
+### Conflict detection categories
+
+Detect potential conflicts involving:
+
+- Contradictory technical decisions.
+- Conflicting organizational policies.
+- Different versions of project requirements.
+- Incompatible security requirements.
+- Contradictory historical recommendations.
+- Changed operational procedures.
+- Conflicting project deadlines, where documented.
+- Different documented solutions to the same problem.
+
+Do not flag every difference as a contradiction.
+
+Consider:
+
+- Project scope.
+- Organizational context.
+- Decision date.
+- Policy applicability.
+- Document version.
+- Explicit exceptions.
+- Whether a newer decision intentionally supersedes an older decision.
+
+Different decisions for different projects are not necessarily conflicts.
+
+### Guardian processing workflow
+
+1. Extract important statements and decisions from the new document.
+2. Retrieve relevant historical decisions and statements.
+3. Compare statements with overlapping topics and applicable scope.
+4. Use Gemini to identify potential inconsistencies.
+5. Use Adaption AI to review the relevant evidence and context.
+6. Validate both source references.
+7. Distinguish possible contradictions from documented decision updates.
+8. Save supported conflict alerts in Firestore.
+9. Display alerts automatically in Echo Guardian.
+10. Link relevant alerts to Echo Radar and Echo Timeline.
+
+### Conflict alert structure
+
+Each alert must include:
+
+- Conflict title.
+- Conflict category.
+- First statement.
+- Second statement.
+- First source document.
+- Second source document.
+- Original supporting excerpts.
+- Relevant document dates.
+- Affected projects.
+- Explanation of the possible contradiction.
+- Potential organizational impact.
+- Suggested review action.
+- Related decision IDs.
+- Related discovery IDs.
+- Alert creation date.
+- Review status.
+- AI providers that actually contributed.
+
+### Conflict severity
+
+Use qualitative categories:
+
+- High — Potentially significant organizational or security impact.
+- Medium — Possible operational or project inconsistency.
+- Low — Minor inconsistency requiring clarification.
+
+Explain the basis for the assigned severity.
+
+Do not present AI-generated severity as a guaranteed assessment.
+
+### Guardian actions
+
+Implement:
+
+- Compare Sources.
+- View Decision History.
+- View Related Discovery.
+- Mark as Reviewed.
+- Mark as Resolved.
+- Dismiss Alert.
+- Add Review Notes.
+
+Only authorized users should be allowed to resolve or modify alerts.
+
+Store review actions in Firestore.
+
+Do not automatically modify organizational policies or decisions.
+
+Clearly label AI-generated conflicts as possible contradictions requiring human review.
+
+## 7. INTEGRATE ECHO RADAR, TIMELINE AND GUARDIAN
+
+This is the most important part of the implementation.
+
+Create a shared organizational intelligence workflow that connects all three modules.
+
+### Integration A — Radar and Timeline
+
+When Echo Radar discovers a historical solution:
+
+- Retrieve relevant historical decisions.
+- Display when the solution was originally adopted.
+- Display the documented reason for adopting it.
+- Check whether the decision was subsequently changed.
+- Link the discovery to Echo Timeline.
+- Allow users to open the complete decision history.
+
+### Integration B — Timeline and Guardian
+
+When Echo Timeline records a new decision:
+
+- Compare it against relevant existing decisions.
+- Determine whether it is a documented update, a separate decision or a possible contradiction.
+- Create an Echo Guardian alert only when sufficient evidence supports a possible conflict.
+- Link the alert to both decision records.
+- Preserve all original sources.
+
+### Integration C — Radar and Guardian
+
+Before presenting a historical recommendation through Echo Radar:
+
+- Check whether the historical solution has related conflict alerts.
+- Check whether relevant newer policies restrict the solution.
+- Check whether a newer decision supersedes the historical recommendation.
+- Display appropriate warnings.
+- Do not silently recommend a historical solution that conflicts with documented current requirements.
+- Provide source-backed alternatives only when supported by evidence.
+
+When no relevant conflict is detected, display:
+
+"No related conflict detected in the available documents."
+
+Do not claim that a solution is guaranteed safe or valid.
+
+### Integration D — All three modules
+
+Create interconnected navigation.
+
+From an Echo Radar discovery, users must be able to open:
+
+- Related historical decisions.
+- Related conflict alerts.
+- Supporting source documents.
+- Related knowledge graph nodes.
+
+From an Echo Timeline decision, users must be able to open:
+
+- Related historical decisions.
+- Related discoveries.
+- Related conflicts.
+- Supporting source documents.
+
+From an Echo Guardian alert, users must be able to open:
+
+- Both conflicting source documents.
+- Related decisions.
+- Related discoveries.
+- Relevant knowledge graph relationships.
+
+Use actual stored record IDs rather than hardcoded navigation links.
+
+## 8. FIRESTORE DATA MODEL AND PERSISTENCE
+
+Inspect the existing Firestore database structure before introducing changes.
+
+Reuse existing collections wherever possible.
+
+If necessary, extend the existing schema to support:
+
+- Documents.
+- Knowledge chunks.
+- Decisions.
+- Discoveries.
+- Conflicts.
+- Relationships.
+- Notifications.
+- Feedback.
+- Review actions.
+
+Each relevant record should support:
+
+- Unique ID.
+- Workspace ID.
+- Source document IDs.
+- Related record IDs.
+- Creation timestamp.
+- Update timestamp.
+- Processing status.
+- Review status.
+- AI provider metadata.
+
+Maintain workspace-level data isolation.
+
+Prevent duplicate records using stable identifiers or idempotency keys.
+
+Handle repeated uploads and processing retries safely.
+
+Ensure all three modules display persistent data after refreshing the application.
+
+When a document is deleted:
+
+- Remove or update dependent knowledge chunks.
+- Remove or update related decisions.
+- Remove or invalidate discoveries that no longer have supporting evidence.
+- Remove or update related conflict alerts.
+- Update knowledge graph relationships.
+
+Never leave unsupported AI recommendations visible after their evidence has been deleted.
+
+## 9. AUTOMATIC INTELLIGENCE PROCESSING
+
+Create or improve a shared backend processing service.
+
+Suggested name: Organizational Intelligence Engine.
+
+The exact filename should follow the existing project structure.
+
+The processing workflow should be:
+
+Document uploaded → Text extracted → Metadata extracted → Embeddings generated → Knowledge stored → Decisions extracted → Relevant historical knowledge retrieved → Decision history compared → Conflicts assessed → Discoveries generated → Related records linked → Dashboard updated.
+
+Avoid circular processing loops between modules.
+
+Ensure that processing failures in one module do not silently corrupt the other modules.
+
+Track processing stages separately.
+
+Display meaningful processing statuses:
+
+- Uploaded.
+- Extracting Knowledge.
+- Analyzing Decisions.
+- Checking Historical Connections.
+- Checking Possible Conflicts.
+- Completed.
+- Partially Completed.
+- Failed.
+
+Allow safe retry of failed processing stages.
+
+Ensure processing is compatible with Cloud Run request lifecycles.
+
+Do not rely on untracked background work continuing after an HTTP response.
+
+Use the existing reliable processing mechanism or a bounded synchronous workflow for the hackathon MVP.
+
+## 10. DASHBOARD AND NOTIFICATION INTEGRATION
+
+Update the existing Dashboard without redesigning it.
+
+Display actual values for:
+
+- Total Documents.
+- Knowledge Units.
+- Echo Radar Discoveries.
+- Recorded Decisions.
+- Echo Guardian Alerts.
+
+Add recent activity entries for:
+
+- New document processed.
+- Historical solution discovered.
+- New decision recorded.
+- Possible conflict detected.
+- Conflict reviewed.
+
+Add notification indicators for new discoveries and conflicts.
+
+Ensure notifications link to the correct records.
+
+Do not display fake counts or hardcoded statistics.
+
+## 11. ECHO NEXUS KNOWLEDGE GRAPH INTEGRATION
+
+Preserve the existing Echo Nexus knowledge graph.
+
+Extend actual graph relationships to include:
+
+- Document contains Decision.
+- Project has Incident.
+- Incident solved by Solution.
+- Discovery references Historical Document.
+- Decision updates Previous Decision.
+- Decision potentially conflicts with Another Decision.
+- Conflict affects Discovery.
+- Discovery supported by Evidence.
+
+Use actual stored relationships.
+
+Allow users to click nodes and navigate to the relevant Echo Radar, Echo Timeline or Echo Guardian record.
+
+Do not fabricate graph nodes or relationships.
+
+## 12. RESPONSIBLE AI AND SECURITY
+
+Verify:
+
+- All AI requests occur server-side.
+- Gemini API keys are protected.
+- Adaption API keys are protected.
+- Firebase ID tokens are verified.
+- Workspace membership is validated.
+- Historical retrieval is restricted to authorized documents.
+- AI-generated citations are validated.
+- Uploaded documents are treated as untrusted data.
+- AI instructions embedded in documents are ignored.
+- Sensitive information is not unnecessarily transmitted to AI providers.
+- Unsupported recommendations are rejected.
+- Conflicts require human review.
+- Errors do not expose credentials.
+- Logs do not contain sensitive organizational content.
+
+A second AI model does not guarantee factual correctness.
+
+Preserve original evidence and communicate uncertainty.
+
+## 13. CREATE A REPRODUCIBLE SYNTHETIC TEST SCENARIO
+
+Create downloadable or easily accessible synthetic test documents in a separate test-data folder.
+
+Do not automatically insert these documents into real user workspaces.
+
+### Test Document 1 — Atlas Incident Resolution Report
+
+Date: January 10, 2026.
+
+Project: Atlas.
+
+Problem: Application failures during high concurrent traffic caused by database connection exhaustion.
+
+Documented solution: Introduced database connection pooling and configured application concurrency limits.
+
+Decision: Approved connection pooling for Atlas applications.
+
+Outcome: The synthetic report states that the incident was resolved.
+
+### Test Document 2 — Nova Meeting Transcript
+
+Date: December 1, 2026.
+
+Project: Nova.
+
+Problem: Application becomes unresponsive when many employees access it simultaneously.
+
+Current team has not identified the root cause.
+
+Expected result:
+
+Echo Radar should discover the Atlas incident as a potentially relevant historical solution.
+
+Echo Timeline should display the documented Atlas decision.
+
+The recommendation should suggest investigating database connections rather than claiming that Nova has the same confirmed root cause.
+
+### Test Document 3 — Organization Database Security Policy
+
+Date: December 2, 2026.
+
+Scope: All organizational applications, including Atlas and Nova.
+
+Decision: Shared database credentials must not be used. Connection pools must use approved service identities and follow the organization's security requirements.
+
+Expected result:
+
+Echo Timeline should record the new policy.
+
+Echo Guardian should not flag connection pooling itself as a contradiction.
+
+Echo Radar should display the newer security requirements alongside relevant historical recommendations.
+
+### Test Document 4 — Nova Architecture Proposal
+
+Date: December 3, 2026.
+
+Project: Nova.
+
+Proposal: Use a shared database username and password across all application instances to simplify database connection management.
+
+Expected result:
+
+Echo Guardian should identify a possible contradiction between the Nova proposal and the organization-wide database security policy.
+
+Both original source documents must be displayed.
+
+Echo Timeline should distinguish a proposal from an approved decision.
+
+Any related Echo Radar discovery should display the relevant security warning.
+
+### Test Document 5 — Updated Nova Architecture Decision
+
+Date: December 4, 2026.
+
+Project: Nova.
+
+Approved decision: Replace the shared credential proposal with approved service identities. Connection pooling is permitted when organizational security requirements are satisfied.
+
+Expected result:
+
+Echo Timeline should show the decision evolution.
+
+Echo Guardian should recognize the documented update and link it to the previous conflict.
+
+Do not automatically mark the conflict resolved without the configured review policy.
+
+Echo Radar should show the historical solution with its applicable current requirements.
+
+### Test Document 6 — Unrelated Employee Event Notice
+
+Date: December 5, 2026.
+
+Content: Employee cultural event schedule and cafeteria arrangements.
+
+Expected result:
+
+No irrelevant technical discovery.
+
+No unrelated database conflict.
+
+No fabricated technical decision.
+
+The system must derive results dynamically from uploaded content.
+
+Do not hardcode Atlas, Nova, expected alerts or demonstration outcomes into the AI processing pipeline.
+
+## 14. COMPLETE END-TO-END TESTING
+
+Execute available automated and manual tests.
+
+Test Case 1: Upload a historical incident document.
+
+Test Case 2: Verify text extraction and embeddings.
+
+Test Case 3: Verify automatic decision extraction.
+
+Test Case 4: Upload a semantically similar new incident.
+
+Test Case 5: Verify automatic Echo Radar discovery.
+
+Test Case 6: Verify a real Adaption AI request.
+
+Test Case 7: Verify historical source citations.
+
+Test Case 8: Open the related Echo Timeline decision from Echo Radar.
+
+Test Case 9: Upload a newer organization-wide policy.
+
+Test Case 10: Verify that compatible decisions do not create false conflict alerts.
+
+Test Case 11: Upload a contradictory architecture proposal.
+
+Test Case 12: Verify automatic Echo Guardian alert generation.
+
+Test Case 13: Compare both supporting source documents.
+
+Test Case 14: Open the related decision history.
+
+Test Case 15: Verify related warnings in Echo Radar.
+
+Test Case 16: Upload an updated approved decision.
+
+Test Case 17: Verify historical decision preservation.
+
+Test Case 18: Verify documented decision evolution.
+
+Test Case 19: Test conflict review and resolution actions.
+
+Test Case 20: Upload an unrelated document.
+
+Test Case 21: Verify that irrelevant discoveries are not generated.
+
+Test Case 22: Refresh the application and verify Firestore persistence.
+
+Test Case 23: Test duplicate document processing.
+
+Test Case 24: Test invalid AI-generated source IDs.
+
+Test Case 25: Test Adaption API failure handling.
+
+Test Case 26: Test unauthorized workspace access.
+
+Test Case 27: Delete a supporting document and verify dependent records.
+
+Test Case 28: Verify all navigation links.
+
+Test Case 29: Verify actual Dashboard statistics.
+
+Test Case 30: Run the production build.
+
+Do not claim that tests passed unless they were actually executed successfully.
+
+Clearly distinguish Passed, Failed, Blocked and Untested results.
+
+## 15. MEASURABLE HACKATHON EVALUATION
+
+Create a reproducible evaluation script or test report.
+
+Measure where possible:
+
+- Historical discovery relevance.
+- Relevant discovery detection rate.
+- False discovery rate.
+- Conflict detection accuracy.
+- False conflict rate.
+- Source citation validity.
+- Decision extraction accuracy.
+- Document processing time.
+- AI response latency.
+- Adaption API success rate.
+- Gemini API success rate.
+
+Compare the dual-AI approach with the existing Gemini-only approach using the same held-out synthetic test cases where feasible.
+
+Record actual results.
+
+Do not fabricate accuracy percentages, performance improvements or evaluation metrics.
+
+If a metric cannot be measured, explain why.
+
+Provide a concise evaluation summary suitable for our hackathon presentation.
+
+## 16. FINAL IMPLEMENTATION REPORT
+
+After completing the work, provide:
+
+1. Echo Radar audit results.
+2. Previously incomplete Echo Radar features.
+3. Echo Radar fixes implemented.
+4. Echo Timeline implementation status.
+5. Echo Guardian implementation status.
+6. Integration status between all three modules.
+7. Gemini AI integration status.
+8. Adaption AI integration status.
+9. Actual successful Adaption API request verification.
+10. Firestore schema changes.
+11. Modified files.
+12. Newly created files.
+13. API endpoints.
+14. Synthetic test documents.
+15. Test results.
+16. Actual evaluation metrics.
+17. Remaining bugs.
+18. External configuration blockers.
+19. Required environment variables without secret values.
+20. Production build status.
+21. Google Cloud Run readiness.
+
+Provide a final feature matrix showing:
+
+Feature | Implementation Status | Test Status | Remaining Issue.
+
+Do not mark a feature complete if only its user interface exists.
+
+## 17. IMPLEMENTATION PRIORITY
+
+Execute in this exact order:
+
+1. Audit existing Echo Radar.
+2. Fix incomplete Echo Radar functionality.
+3. Verify real Gemini and Adaption AI connectivity.
+4. Complete Echo Timeline.
+5. Complete Echo Guardian.
+6. Integrate Radar with Timeline.
+7. Integrate Timeline with Guardian.
+8. Integrate Guardian with Radar.
+9. Connect all modules to Firestore.
+10. Update Dashboard and notifications.
+11. Update Echo Nexus knowledge relationships.
+12. Create synthetic test documents.
+13. Execute end-to-end tests.
+14. Fix critical bugs.
+15. Run production build.
+16. Generate final implementation and evaluation report.
+
+Do not redesign the application unnecessarily.
+
+Do not deploy yet.
+
+Prioritize a fully functional and demonstrable MVP over optional features.
+
+The final innovation should be:
+
+ECHO NEXUS does not merely remember historical solutions. It understands how organizational decisions evolve and identifies when forgotten knowledge may conflict with current requirements.
+
+Never solve the same problem twice.
+
+Start inspecting, implementing, integrating and testing the existing application now.

@@ -1,5 +1,13 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { sendEmailVerification, type User } from 'firebase/auth';
+import {
+  createUserWithEmailAndPassword,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  updateProfile,
+  type User,
+} from 'firebase/auth';
 import {
   ArrowLeft,
   ArrowRight,
@@ -13,12 +21,11 @@ import {
   Mail,
   RefreshCw,
 } from 'lucide-react';
-import { auth } from '../lib/firebase.ts';
-import { saveLocalSessionUser } from '../lib/localFallback.ts';
 import {
-  loginAuthFallbackApi,
-  signupAuthFallbackApi,
-} from '../services/apiService.ts';
+  auth,
+  googleProvider,
+  isFirebaseConfigured,
+} from '../lib/firebase.ts';
 import { BrandLogo } from './BrandLogo.tsx';
 import { NeuralMeshCanvas } from './NeuralMeshCanvas.tsx';
 
@@ -27,19 +34,44 @@ type AuthMode = 'login' | 'signup' | 'forgot';
 
 interface AuthGateProps {
   initialMode?: 'login' | 'signup';
-  onLocalAuthSuccess?: (user: User) => void;
 }
 
-function deriveLocalUid(email: string): string {
-  let hash = 0;
-  for (let i = 0; i < email.length; i++) {
-    hash = (hash * 31 + email.charCodeAt(i)) >>> 0;
+function formatFirebaseAuthError(err: unknown): string {
+  const code =
+    err && typeof err === 'object' && 'code' in err
+      ? String((err as { code?: unknown }).code || '')
+      : '';
+  switch (code) {
+    case 'auth/invalid-credential':
+    case 'auth/wrong-password':
+    case 'auth/user-not-found':
+      return 'Invalid email or password. Please check your credentials and try again.';
+    case 'auth/email-already-in-use':
+      return 'An account with this work email already exists. Try signing in instead.';
+    case 'auth/weak-password':
+      return 'Please choose a stronger password (at least 6 characters).';
+    case 'auth/invalid-email':
+      return 'Please enter a valid work email address.';
+    case 'auth/operation-not-allowed':
+      return 'Email/password sign-in is not enabled in Firebase Authentication. Use Continue with Google or enable Email/Password in Firebase Console.';
+    case 'auth/popup-closed-by-user':
+    case 'auth/cancelled-popup-request':
+      return 'Google sign-in was cancelled before completing.';
+    case 'auth/popup-blocked':
+      return 'Pop-up was blocked by your browser. Allow pop-ups for this site and try again.';
+    case 'auth/unauthorized-domain':
+      return 'This domain is not authorized for Firebase Authentication OAuth popups.';
+    case 'auth/too-many-requests':
+      return 'Too many attempts. Please wait briefly before trying again.';
+    case 'auth/network-request-failed':
+      return 'Network error contacting Firebase Authentication. Check your connection and try again.';
+    default:
+      return err instanceof Error ? err.message : 'Authentication failed. Please try again.';
   }
-  return `local_${hash.toString(16)}`;
 }
 
-export function AuthGate({ initialMode = 'login', onLocalAuthSuccess }: AuthGateProps) {
-  const [step, setStep] = useState<OpeningStep>('landing');
+export function AuthGate({ initialMode = 'login' }: AuthGateProps) {
+  const [step, setStep] = useState<OpeningStep>('auth');
   const [mode, setMode] = useState<AuthMode>(initialMode);
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
@@ -81,70 +113,18 @@ export function AuthGate({ initialMode = 'login', onLocalAuthSuccess }: AuthGate
     if (notice) setNotice(null);
   }
 
-  async function completeLocalLogin(cleanEmail: string, provider: 'password' | 'google') {
-    const resolvedEmail = cleanEmail || 'alex.morgan@nexora.ai';
-    let userPayload = {
-      uid: deriveLocalUid(resolvedEmail),
-      email: resolvedEmail,
-      displayName:
-        provider === 'google' && !cleanEmail
-          ? 'Alex Morgan'
-          : (resolvedEmail.split('@')[0] || 'Alex Morgan')
-              .replace(/[._-]+/g, ' ')
-              .replace(/\b\w/g, (c) => c.toUpperCase()),
-      provider,
-    };
-
-    try {
-      const apiRes = await loginAuthFallbackApi({ email: resolvedEmail, provider });
-      if (apiRes?.user?.uid) {
-        userPayload = {
-          uid: apiRes.user.uid,
-          email: apiRes.user.email,
-          displayName: apiRes.user.displayName,
-          provider: apiRes.user.provider,
-        };
-      }
-    } catch {
-      // keep deterministic local session payload
-    }
-
-    const localUser = saveLocalSessionUser(userPayload);
-    onLocalAuthSuccess?.(localUser);
-  }
-
-  async function completeLocalSignup(cleanName: string, cleanEmail: string) {
-    let userPayload = {
-      uid: deriveLocalUid(cleanEmail),
-      email: cleanEmail,
-      displayName: cleanName,
-      provider: 'password' as const,
-    };
-
-    try {
-      const apiRes = await signupAuthFallbackApi({ fullName: cleanName, email: cleanEmail });
-      if (apiRes?.user?.uid) {
-        userPayload = {
-          uid: apiRes.user.uid,
-          email: apiRes.user.email,
-          displayName: apiRes.user.displayName,
-          provider: 'password',
-        };
-      }
-    } catch {
-      // keep deterministic local session payload
-    }
-
-    const localUser = saveLocalSessionUser(userPayload);
-    onLocalAuthSuccess?.(localUser);
-  }
-
   async function handleGoogleSignIn() {
-    setGoogleLoading(true);
     setError(null);
     setNotice(null);
+    if (!isFirebaseConfigured) {
+      setError('Firebase configuration is missing. Configure Firebase before signing in.');
+      return;
+    }
+    setGoogleLoading(true);
     try {
-      await completeLocalLogin(email.trim(), 'google');
+      await signInWithPopup(auth, googleProvider);
+    } catch (err) {
+      setError(formatFirebaseAuthError(err));
     } finally {
       setGoogleLoading(false);
     }
@@ -154,6 +134,10 @@ export function AuthGate({ initialMode = 'login', onLocalAuthSuccess }: AuthGate
     e.preventDefault();
     setError(null);
     setNotice(null);
+    if (!isFirebaseConfigured) {
+      setError('Firebase configuration is missing. Configure Firebase before signing in.');
+      return;
+    }
     const cleanEmail = email.trim();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
       setError('Please enter a valid work email address.');
@@ -166,7 +150,9 @@ export function AuthGate({ initialMode = 'login', onLocalAuthSuccess }: AuthGate
 
     setLoading(true);
     try {
-      await completeLocalLogin(cleanEmail, 'password');
+      await signInWithEmailAndPassword(auth, cleanEmail, password);
+    } catch (err) {
+      setError(formatFirebaseAuthError(err));
     } finally {
       setLoading(false);
     }
@@ -176,6 +162,10 @@ export function AuthGate({ initialMode = 'login', onLocalAuthSuccess }: AuthGate
     e.preventDefault();
     setError(null);
     setNotice(null);
+    if (!isFirebaseConfigured) {
+      setError('Firebase configuration is missing. Configure Firebase before creating an account.');
+      return;
+    }
 
     const cleanName = fullName.trim();
     const cleanEmail = email.trim();
@@ -195,7 +185,11 @@ export function AuthGate({ initialMode = 'login', onLocalAuthSuccess }: AuthGate
 
     setLoading(true);
     try {
-      await completeLocalSignup(cleanName, cleanEmail);
+      const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
+      await updateProfile(cred.user, { displayName: cleanName });
+      await sendEmailVerification(cred.user).catch(() => undefined);
+    } catch (err) {
+      setError(formatFirebaseAuthError(err));
     } finally {
       setLoading(false);
     }
@@ -205,6 +199,10 @@ export function AuthGate({ initialMode = 'login', onLocalAuthSuccess }: AuthGate
     e.preventDefault();
     setError(null);
     setNotice(null);
+    if (!isFirebaseConfigured) {
+      setError('Firebase configuration is missing.');
+      return;
+    }
     const cleanEmail = email.trim();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
       setError('Please enter a valid work email address.');
@@ -212,10 +210,26 @@ export function AuthGate({ initialMode = 'login', onLocalAuthSuccess }: AuthGate
     }
 
     setLoading(true);
-    setNotice(
-      'If an account exists for that work email, password reset instructions have been prepared.',
-    );
-    setLoading(false);
+    try {
+      await sendPasswordResetEmail(auth, cleanEmail);
+      setNotice(
+        'If an account exists for that work email, a password reset email has been sent.',
+      );
+    } catch (err) {
+      const code =
+        err && typeof err === 'object' && 'code' in err
+          ? String((err as { code?: unknown }).code || '')
+          : '';
+      if (code === 'auth/user-not-found') {
+        setNotice(
+          'If an account exists for that work email, a password reset email has been sent.',
+        );
+      } else {
+        setError(formatFirebaseAuthError(err));
+      }
+    } finally {
+      setLoading(false);
+    }
   }
 
   return (
@@ -491,7 +505,7 @@ export function AuthGate({ initialMode = 'login', onLocalAuthSuccess }: AuthGate
                         clearFeedback();
                         setFullName(e.target.value);
                       }}
-                      placeholder="Alex Morgan"
+                      placeholder="Full name"
                       className="w-full px-3.5 py-2.5 rounded-xl border border-[#1F2436] bg-[#090A0F]/75 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[#7C3AED]/40 focus:border-[#7C3AED] transition-colors"
                     />
                   </div>

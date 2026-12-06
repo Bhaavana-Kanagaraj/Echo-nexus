@@ -196,7 +196,7 @@ export function OverviewModule({
     {
       label: 'Graph Connections',
       value: edgesCount,
-      helper: 'Mapped in Echo Nexus',
+      helper: 'Mapped in Echo Graph',
       section: 'nexus' as NavSection,
       icon: Network,
     },
@@ -369,7 +369,7 @@ export function OverviewModule({
         >
           <span className="flex items-center gap-2">
             <Network className="w-4 h-4 text-[#7C3AED] dark:text-violet-400" />
-            <span>Explore Echo Nexus</span>
+            <span>Explore Echo Graph</span>
           </span>
           <ArrowRight className="w-3.5 h-3.5 text-slate-400" />
         </button>
@@ -819,7 +819,7 @@ export function OverviewModule({
               className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white cursor-pointer"
             >
               <Network className="w-3.5 h-3.5" />
-              <span>Explore Echo Nexus</span>
+              <span>Explore Echo Graph</span>
             </button>
             <button
               type="button"

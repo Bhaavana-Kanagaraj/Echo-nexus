@@ -664,20 +664,25 @@ export async function ingestDocument(input: IngestInput): Promise<IngestResult> 
   const cleanTitle = input.title.trim().slice(0, 200);
   const cleanProject = input.projectName.trim().slice(0, 100);
   const cleanText = input.extractedText.trim().slice(0, 110000);
+  if (!cleanTitle || !cleanProject || !cleanText) {
+    throw new Error('Document title, project name, and text content are required.');
+  }
+  const cleanContentDate = /^\d{4}-\d{2}-\d{2}$/.test(input.contentDate)
+    ? input.contentDate
+    : new Date().toISOString().slice(0, 10);
   const cleanSourceName = input.sourceName.trim().slice(0, 200) || 'manual-entry.txt';
   const tempId = createId('doc');
   const cleanSourceId =
     (input.sourceId || `${input.sourceType}:${cleanSourceName}`).trim().slice(0, 128) || tempId;
   const contentHash = await computeClientContentHash(cleanText);
 
-  // Pre-flight duplicate & retry check against Firestore before creating a document record
+  // Pre-flight duplicate & retry check against Firestore before calling backend
   const existingDocs = await listExistingWorkspaceDocsWithFallback(input.user, input.workspaceId);
 
-  if (!input.allowDuplicate) {
+  if (!input.allowDuplicate && !input.reuseDocumentId) {
     const completedDuplicate = existingDocs.find(
       (val) =>
-        val.id !== input.reuseDocumentId &&
-        val.processingStatus === 'completed' &&
+        (val.processingStatus === 'completed' || val.processingStatus === 'awaiting_ai') &&
         (val.contentHash === contentHash ||
           (cleanSourceId && val.sourceId === cleanSourceId && val.title === cleanTitle)),
     );
@@ -688,14 +693,18 @@ export async function ingestDocument(input: IngestInput): Promise<IngestResult> 
     }
   }
 
-  // Reuse failed / awaiting_ai / stuck-processing document with matching content or explicit reuseDocumentId so retries never duplicate documents
+  // Only reuse failed or stuck-processing docs automatically (or explicit reuseDocumentId on awaiting_ai/failed retries)
   const reusableExisting = input.reuseDocumentId
-    ? existingDocs.find((d) => d.id === input.reuseDocumentId)
+    ? existingDocs.find(
+        (d) =>
+          d.id === input.reuseDocumentId &&
+          (d.processingStatus === 'processing' ||
+            d.processingStatus === 'awaiting_ai' ||
+            d.processingStatus === 'failed'),
+      )
     : existingDocs.find(
         (val) =>
-          (val.processingStatus === 'failed' ||
-            val.processingStatus === 'awaiting_ai' ||
-            val.processingStatus === 'processing') &&
+          (val.processingStatus === 'failed' || val.processingStatus === 'processing') &&
           (val.contentHash === contentHash ||
             (cleanSourceId && val.sourceId === cleanSourceId && val.title === cleanTitle)),
       );
@@ -704,186 +713,26 @@ export async function ingestDocument(input: IngestInput): Promise<IngestResult> 
   const docId = reusableExisting ? reusableExisting.id : tempId;
   const docRef = doc(db, `workspaces/${input.workspaceId}/documents`, docId);
 
-  // 1. Write or reset processing document (with offline REST fallback)
-  if (isReusingDoc) {
-    const resetFields = {
-      title: cleanTitle,
-      projectName: cleanProject,
-      documentType: input.documentType,
-      contentDate: input.contentDate,
-      sourceType: input.sourceType,
-      sourceName: cleanSourceName,
-      sourceId: cleanSourceId,
-      contentHash,
-      extractedText: cleanText,
-      description: String(input.description || '').trim().slice(0, 990),
-      summary: '',
-      keyPoints: [] as string[],
-      suggestedQuestions: [] as string[],
-      topics: [] as string[],
-      problems: [] as string[],
-      solutions: [] as string[],
-      processingStatus: 'processing' as const,
-      pageCount: Math.max(1, input.pages?.length || 1),
-      indexingStatus: 'not_indexed' as const,
-      aiAnalysisStatus: 'pending' as const,
-      radarStatus: 'awaiting_ai' as const,
-      statusNote: '',
-    };
-    try {
-      await withFirestoreRetry(() =>
-        updateDoc(docRef, {
-          ...resetFields,
-          updatedAt: serverTimestamp(),
-        }),
-      );
-    } catch (error) {
-      if (isOfflineFirestoreError(error)) {
-        await commitWorkspaceBatchRestApi(input.user, input.workspaceId, [
-          {
-            type: 'update',
-            collectionPath: 'documents',
-            docId,
-            data: resetFields,
-            serverTimestampFields: ['updatedAt'],
-            updateMaskFields: [...Object.keys(resetFields), 'updatedAt'],
-            existsPrecondition: true,
-          },
-        ]);
-      } else {
-        handleFirestoreError(
-          error,
-          OperationType.UPDATE,
-          `workspaces/${input.workspaceId}/documents/${docId}`,
-        );
-      }
-    }
+  // 1. Run server-side decoupled ingestion FIRST so failed uploads never create orphan/failed docs in Firestore
+  const data = await processDocumentUploadApi(input.user, {
+    workspaceId: input.workspaceId,
+    documentId: docId,
+    sourceId: cleanSourceId,
+    contentHash,
+    allowDuplicate: Boolean(input.allowDuplicate || isReusingDoc),
+    title: cleanTitle,
+    projectName: cleanProject,
+    documentType: input.documentType,
+    contentDate: cleanContentDate,
+    extractedText: cleanText,
+    pages: input.pages,
+    skipRadar: Boolean(input.skipRadar),
+  });
 
-    // Remove stale chunks/decisions/graph artifacts from any prior partial attempt
-    await cleanupDocumentArtifactsOnly(input.user, input.workspaceId, docId);
-  } else {
-    const initialDocPayload = {
-      workspaceId: input.workspaceId,
-      ownerId: input.user.uid,
-      title: cleanTitle,
-      projectName: cleanProject,
-      documentType: input.documentType,
-      contentDate: input.contentDate,
-      sourceType: input.sourceType,
-      sourceName: cleanSourceName,
-      sourceId: cleanSourceId,
-      contentHash,
-      extractedText: cleanText,
-      description: String(input.description || '').trim().slice(0, 990),
-      summary: '',
-      keyPoints: [] as string[],
-      suggestedQuestions: [] as string[],
-      topics: [] as string[],
-      problems: [] as string[],
-      solutions: [] as string[],
-      processingStatus: 'processing' as const,
-      pageCount: Math.max(1, input.pages?.length || 1),
-      isDemoSeed: Boolean(input.isDemoSeed),
-      indexingStatus: 'not_indexed' as const,
-      aiAnalysisStatus: 'pending' as const,
-      radarStatus: 'awaiting_ai' as const,
-      statusNote: '',
-    };
-    try {
-      await withFirestoreRetry(async () => {
-        const batch = writeBatch(db);
-        batch.set(docRef, {
-          ...initialDocPayload,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        await batch.commit();
-      });
-    } catch (error) {
-      if (isOfflineFirestoreError(error)) {
-        await commitWorkspaceBatchRestApi(input.user, input.workspaceId, [
-          {
-            type: 'set',
-            collectionPath: 'documents',
-            docId,
-            data: initialDocPayload,
-            serverTimestampFields: ['createdAt', 'updatedAt'],
-            existsPrecondition: false,
-          },
-        ]);
-      } else {
-        handleFirestoreError(
-          error,
-          OperationType.CREATE,
-          `workspaces/${input.workspaceId}/documents/${docId}`,
-        );
-      }
-    }
-  }
-
-  // 2. Call server-side decoupled ingestion (deterministic parsing + chunking, optional AI + Radar)
-  let data: AnalyzeUploadApiResponse;
-  try {
-    data = await processDocumentUploadApi(input.user, {
-      workspaceId: input.workspaceId,
-      documentId: docId,
-      sourceId: cleanSourceId,
-      contentHash,
-      allowDuplicate: Boolean(input.allowDuplicate || isReusingDoc),
-      title: cleanTitle,
-      projectName: cleanProject,
-      documentType: input.documentType,
-      contentDate: input.contentDate,
-      extractedText: cleanText,
-      pages: input.pages,
-      skipRadar: Boolean(input.skipRadar),
-    });
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Document ingestion failed.';
-    if (/Duplicate content detected/i.test(msg) && !isReusingDoc) {
-      try {
-        await deleteDoc(docRef);
-      } catch (delErr) {
-        if (isOfflineFirestoreError(delErr)) {
-          await deleteDocumentArtifactsRestApi(input.user, input.workspaceId, docId, true).catch(
-            () => undefined,
-          );
-        }
-      }
-    } else {
-      const failPatch = {
-        processingStatus: 'failed' as const,
-        indexingStatus: 'not_indexed' as const,
-        aiAnalysisStatus: 'failed' as const,
-        radarStatus: 'failed' as const,
-        statusNote: msg.slice(0, 990),
-      };
-      try {
-        await updateDoc(docRef, {
-          ...failPatch,
-          updatedAt: serverTimestamp(),
-        });
-      } catch (updErr) {
-        if (isOfflineFirestoreError(updErr)) {
-          await commitWorkspaceBatchRestApi(input.user, input.workspaceId, [
-            {
-              type: 'update',
-              collectionPath: 'documents',
-              docId,
-              data: failPatch,
-              serverTimestampFields: ['updatedAt'],
-              updateMaskFields: [...Object.keys(failPatch), 'updatedAt'],
-              existsPrecondition: true,
-            },
-          ]).catch(() => undefined);
-        }
-      }
-    }
-    throw err;
-  }
-
-  const safeAnalysis = normalizeAnalysisPayload(data.analysis, input.contentDate);
-  const safeKnowledgeUnits = Array.isArray(data.knowledgeUnits) ? data.knowledgeUnits : [];
+  const safeAnalysis = normalizeAnalysisPayload(data.analysis, cleanContentDate);
+  const safeKnowledgeUnits = (Array.isArray(data.knowledgeUnits) ? data.knowledgeUnits : []).filter(
+    (u) => String(u?.content || '').trim().length > 0,
+  );
   const safeDiscoveries = Array.isArray(data.discoveries) ? data.discoveries : [];
   const safeContradictions = Array.isArray(data.contradictions) ? data.contradictions : [];
   const warnings = Array.isArray(data.warnings) ? data.warnings.filter(Boolean) : [];
@@ -905,6 +754,12 @@ export async function ingestDocument(input: IngestInput): Promise<IngestResult> 
   const processingStatus: ProcessingStatus =
     aiAnalysisStatus === 'completed' ? 'completed' : 'awaiting_ai';
   const statusNote = warnings.join(' ').slice(0, 990);
+  const finalPageCount = Math.max(1, Math.round(Number(data.pageCount || input.pages?.length || 1)));
+
+  // If reusing a prior failed/awaiting_ai document, clear any stale artifacts only after backend succeeded
+  if (isReusingDoc) {
+    await cleanupDocumentArtifactsOnly(input.user, input.workspaceId, docId);
+  }
 
   // Load existing decisions map before committing so Echo Guardian contradictions can cite exact existing decision metadata
   let existingDecisionsMap = new Map<string, DecisionRecord>();
@@ -932,11 +787,11 @@ export async function ingestDocument(input: IngestInput): Promise<IngestResult> 
     }
   }
 
-  // 3. Persist saved & indexed document, knowledge units, decisions, contradictions, discoveries, graph nodes/edges, and activity
+  // 2. Persist validated document & all indexed artifacts atomically (with rollback on partial batch failure)
   const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
   const restOps: ClientRestBatchOp[] = [];
 
-  const docUpdateFields = {
+  const docAnalysisFields = {
     summary: safeAnalysis.summary.slice(0, 3900),
     keyPoints: safeAnalysis.keyPoints.slice(0, 10).map((s) => String(s).slice(0, 280)),
     suggestedQuestions: safeAnalysis.suggestedQuestions.slice(0, 6).map((s) => String(s).slice(0, 220)),
@@ -944,28 +799,75 @@ export async function ingestDocument(input: IngestInput): Promise<IngestResult> 
     problems: safeAnalysis.problems.slice(0, 15).map((s) => String(s).slice(0, 400)),
     solutions: safeAnalysis.solutions.slice(0, 15).map((s) => String(s).slice(0, 400)),
     processingStatus,
-    pageCount: Math.max(1, data.pageCount || 1),
+    pageCount: finalPageCount,
     indexingStatus,
     aiAnalysisStatus,
     radarStatus,
     statusNote,
   };
 
-  ops.push((batch) => {
-    batch.update(docRef, {
-      ...docUpdateFields,
-      updatedAt: serverTimestamp(),
+  if (isReusingDoc) {
+    const reuseUpdateFields = {
+      title: cleanTitle,
+      projectName: cleanProject,
+      documentType: input.documentType,
+      contentDate: cleanContentDate,
+      sourceType: input.sourceType,
+      sourceName: cleanSourceName,
+      sourceId: cleanSourceId,
+      contentHash,
+      extractedText: cleanText,
+      description: String(input.description || '').trim().slice(0, 990),
+      ...docAnalysisFields,
+    };
+    ops.push((batch) => {
+      batch.update(docRef, {
+        ...reuseUpdateFields,
+        updatedAt: serverTimestamp(),
+      });
     });
-  });
-  restOps.push({
-    type: 'update',
-    collectionPath: 'documents',
-    docId,
-    data: docUpdateFields,
-    serverTimestampFields: ['updatedAt'],
-    updateMaskFields: [...Object.keys(docUpdateFields), 'updatedAt'],
-    existsPrecondition: true,
-  });
+    restOps.push({
+      type: 'update',
+      collectionPath: 'documents',
+      docId,
+      data: reuseUpdateFields,
+      serverTimestampFields: ['updatedAt'],
+      updateMaskFields: Object.keys(reuseUpdateFields),
+      existsPrecondition: true,
+    });
+  } else {
+    const newDocPayload = {
+      workspaceId: input.workspaceId,
+      ownerId: input.user.uid,
+      title: cleanTitle,
+      projectName: cleanProject,
+      documentType: input.documentType,
+      contentDate: cleanContentDate,
+      sourceType: input.sourceType,
+      sourceName: cleanSourceName,
+      sourceId: cleanSourceId,
+      contentHash,
+      extractedText: cleanText,
+      description: String(input.description || '').trim().slice(0, 990),
+      isDemoSeed: Boolean(input.isDemoSeed),
+      ...docAnalysisFields,
+    };
+    ops.push((batch) => {
+      batch.set(docRef, {
+        ...newDocPayload,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    });
+    restOps.push({
+      type: 'set',
+      collectionPath: 'documents',
+      docId,
+      data: newDocPayload,
+      serverTimestampFields: ['createdAt', 'updatedAt'],
+      existsPrecondition: false,
+    });
+  }
 
   const addSetOp = (
     subcollection: string,
@@ -999,9 +901,9 @@ export async function ingestDocument(input: IngestInput): Promise<IngestResult> 
       documentTitle: cleanTitle,
       projectName: cleanProject,
       documentType: input.documentType,
-      contentDate: input.contentDate,
+      contentDate: cleanContentDate,
       unitType: unit.unitType,
-      content: String(unit.content || '').slice(0, 7900),
+      content: String(unit.content || '').trim().slice(0, 7900),
       pageNumber: Math.max(0, Math.round(unit.pageNumber || 1)),
       embedding: Array.isArray(unit.embedding) ? unit.embedding.slice(0, 3072) : [],
     });
@@ -1126,7 +1028,9 @@ export async function ingestDocument(input: IngestInput): Promise<IngestResult> 
     const decId = createId('dec');
     const decNodeId = createId('ndec');
     const decTitle = String(dec.title || 'Decision').slice(0, 240);
-    const decDate = dec.decisionDate || input.contentDate;
+    const decDate = /^\d{4}-\d{2}-\d{2}$/.test(String(dec.decisionDate || ''))
+      ? String(dec.decisionDate)
+      : cleanContentDate;
     createdDecisionMeta.push({ id: decId, title: decTitle, decisionDate: decDate });
 
     addSetOp('decisions', decId, {
@@ -1191,6 +1095,8 @@ export async function ingestDocument(input: IngestInput): Promise<IngestResult> 
   for (const disc of safeDiscoveries) {
     const discId = createId('rad');
     const histDocNodeId = `ndoc_${disc.historicalDocumentId}`.slice(0, 120);
+    const histTitle = String(disc.historicalDocumentTitle || 'Historical Document').slice(0, 190);
+    const histProject = String(disc.historicalProjectName || 'Unknown').slice(0, 95);
     addSetOp(
       'discoveries',
       discId,
@@ -1201,16 +1107,29 @@ export async function ingestDocument(input: IngestInput): Promise<IngestResult> 
         sourceDocumentTitle: cleanTitle,
         sourceProjectName: cleanProject,
         historicalDocumentId: disc.historicalDocumentId,
-        historicalDocumentTitle: String(disc.historicalDocumentTitle || '').slice(0, 190),
-        historicalProjectName: String(disc.historicalProjectName || '').slice(0, 95),
-        currentProblem: String(disc.currentProblem || '').slice(0, 1900),
-        historicalProblem: String(
-          disc.historicalProblem || `Historical incident in ${disc.historicalProjectName}`,
-        ).slice(0, 1900),
-        documentedSolution: String(disc.documentedSolution || '').slice(0, 2900),
-        relevanceExplanation: String(disc.relevanceExplanation || '').slice(0, 2900),
-        recommendedInvestigation: String(disc.recommendedInvestigation || '').slice(0, 1900),
-        supportingExcerpt: String(disc.supportingExcerpt || '').slice(0, 1900),
+        historicalDocumentTitle: histTitle,
+        historicalProjectName: histProject,
+        currentProblem: String(disc.currentProblem || cleanTitle).trim().slice(0, 1900) || cleanTitle,
+        historicalProblem:
+          String(disc.historicalProblem || `Historical incident in ${histProject}`)
+            .trim()
+            .slice(0, 1900) || `Historical incident in ${histProject}`,
+        documentedSolution:
+          String(disc.documentedSolution || disc.supportingExcerpt || `See ${histTitle}`)
+            .trim()
+            .slice(0, 2900) || `See ${histTitle}`,
+        relevanceExplanation:
+          String(disc.relevanceExplanation || 'Related historical incident and solution found.')
+            .trim()
+            .slice(0, 2900) || 'Related historical incident and solution found.',
+        recommendedInvestigation:
+          String(disc.recommendedInvestigation || `Review "${histTitle}" for applicable steps.`)
+            .trim()
+            .slice(0, 1900) || `Review "${histTitle}" for applicable steps.`,
+        supportingExcerpt:
+          String(disc.supportingExcerpt || disc.documentedSolution || histTitle)
+            .trim()
+            .slice(0, 1900) || histTitle,
         historicalPageNumber: Math.max(1, Math.round(disc.historicalPageNumber || 1)),
         similarityScore: Math.max(0, Math.min(1, Number(disc.similarityScore || 0.75))),
         acknowledged: false,
@@ -1258,11 +1177,23 @@ export async function ingestDocument(input: IngestInput): Promise<IngestResult> 
     });
   }
 
-  await commitOperationsInChunks(ops, `workspaces/${input.workspaceId}/documents/${docId}`, {
-    user: input.user,
-    workspaceId: input.workspaceId,
-    restOps,
-  });
+  try {
+    await commitOperationsInChunks(ops, `workspaces/${input.workspaceId}/documents/${docId}`, {
+      user: input.user,
+      workspaceId: input.workspaceId,
+      restOps,
+    });
+  } catch (commitErr) {
+    // Roll back any partially committed chunks/document on new uploads so failed writes never leave partial records
+    if (!isReusingDoc) {
+      await cleanupDocumentArtifactsOnly(input.user, input.workspaceId, docId).catch(() => undefined);
+      await deleteDoc(docRef).catch(() => undefined);
+      await deleteDocumentArtifactsRestApi(input.user, input.workspaceId, docId, true).catch(
+        () => undefined,
+      );
+    }
+    throw commitErr;
+  }
 
   return {
     documentId: docId,
@@ -1532,6 +1463,23 @@ export async function retryDocumentAiAnalysis(
   workspaceId: string,
   existingDoc: VaultDocument,
 ): Promise<IngestResult> {
+  if (existingDoc.processingStatus === 'completed') {
+    return replaceDocument({
+      user,
+      workspaceId,
+      existingDoc,
+      title: existingDoc.title,
+      projectName: existingDoc.projectName,
+      documentType: existingDoc.documentType,
+      contentDate: existingDoc.contentDate,
+      description: existingDoc.description,
+      sourceType: existingDoc.sourceType,
+      sourceName: existingDoc.sourceName || 'document.txt',
+      sourceId: existingDoc.sourceId,
+      extractedText: existingDoc.extractedText,
+      skipRadar: false,
+    });
+  }
   return ingestDocument({
     user,
     workspaceId,

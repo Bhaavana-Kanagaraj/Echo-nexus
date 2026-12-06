@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chunkPages, findBestPageNumber, parsePlainText } from '../server/parser.ts';
+import { chunkPages, findBestPageNumber, parsePdfBuffer, parsePlainText } from '../server/parser.ts';
 import {
   augmentUnitsWithStoredDecisionsAndPages,
   buildLocalQueryAnalysis,
@@ -32,13 +32,20 @@ import {
   getCandidateModels,
   isGeminiConfigured,
   normalizeExtractedIntelligence,
+  redactSensitiveText,
   resetQuotaCooldownsAndCaches,
   rewriteFollowUpQuery,
   safeParseJsonObject,
+  tryGenerateEmbeddings,
   validateAndBuildCitations,
   withRetry,
   wrapUntrustedContent,
 } from '../server/intelligence.ts';
+import {
+  parseJsonResponse,
+  validateAnalyzeUploadResponse,
+  validateParsedUploadResponse,
+} from '../src/services/apiService.ts';
 import {
   extractAdaptionOutputText,
   getAdaptionStatus,
@@ -1102,6 +1109,117 @@ async function runDeterministicUnitTests() {
   assert.equal(emptyOnboarding.keyProjects.length, 0);
   assert.equal(emptyOnboarding.citations.length, 0);
   assert.ok(emptyOnboarding.overview.includes('No organizational documents'));
+
+  console.log('25. Testing PDF parsing, UTF-8 BOM stripping, and 422 status on unreadable PDFs...');
+  const bomParsed = parsePlainText('\uFEFF[Page 1]\nAtlas Service Limits\n[Page 2]\nPool max 200.');
+  assert.equal(bomParsed.pageCount, 2);
+  assert.equal(bomParsed.pages.length, 2);
+  assert.ok(!bomParsed.extractedText.startsWith('\uFEFF'));
+
+  const minimalPdf =
+    '%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >> endobj\n4 0 obj << /Length 44 >> stream\nBT /F1 12 Tf 72 720 Td (Hello Echo Vault PDF) Tj ET\nendstream\nendobj\n5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\nxref\n0 6\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000241 00000 n \n0000000334 00000 n \ntrailer << /Size 6 /Root 1 0 R >>\nstartxref\n404\n%%EOF\n';
+  const pdfResult = await parsePdfBuffer(Buffer.from(minimalPdf, 'utf-8'));
+  assert.equal(pdfResult.pageCount, 1);
+  assert.ok(pdfResult.extractedText.includes('Hello Echo Vault PDF'));
+
+  let badPdfStatus: number | undefined;
+  try {
+    await parsePdfBuffer(Buffer.from('not-a-pdf-binary', 'utf-8'));
+  } catch (err) {
+    badPdfStatus = (err as { status?: number }).status;
+  }
+  assert.equal(badPdfStatus, 422, 'Corrupt PDF must return 422 instead of 500');
+
+  console.log('26. Testing proxy HTML detection and ingestion response schema validation...');
+  let warmupErr: Error & { status?: number } = new Error('none');
+  try {
+    await parseJsonResponse(
+      new Response('<!doctype html><html><body>Service unavailable / warmup</body></html>', {
+        status: 200,
+        headers: { 'Content-Type': 'text/html' },
+      }),
+      'Document processing failed',
+    );
+  } catch (err) {
+    warmupErr = err as Error & { status?: number };
+  }
+  assert.equal(warmupErr.status, 503, 'HTML warmup page returned with 200 OK must throw 503');
+  assert.ok(/HTML error page/i.test(warmupErr.message));
+
+  let forbiddenErr: Error & { status?: number } = new Error('none');
+  try {
+    await parseJsonResponse(
+      new Response('<html><body>403 Forbidden Access Denied</body></html>', {
+        status: 200,
+        headers: { 'Content-Type': 'text/html' },
+      }),
+      'Document processing failed',
+    );
+  } catch (err) {
+    forbiddenErr = err as Error & { status?: number };
+  }
+  assert.equal(forbiddenErr.status, 403, 'HTML forbidden page returned with 200 OK must throw 403');
+
+  assert.throws(
+    () =>
+      validateAnalyzeUploadResponse(
+        { analysis: { summary: 'Partial only' } },
+        { contentHash: 'abc', contentDate: '2026-12-05', pageCount: 1 },
+      ),
+    /missing or invalid:.*knowledgeUnits/i,
+  );
+  const validIngest = validateAnalyzeUploadResponse(
+    {
+      analysis: {
+        summary: 'Summary',
+        keyPoints: ['K1'],
+        suggestedQuestions: ['Q1'],
+        topics: ['Redis'],
+        problems: [],
+        solutions: [],
+        decisions: [],
+      },
+      knowledgeUnits: [{ unitType: 'chunk', content: 'Actual page chunk', pageNumber: 1, embedding: [] }],
+      discoveries: [],
+      contradictions: [],
+      contentHash: 'hash123',
+      pageCount: 1,
+      indexingStatus: 'indexed_local',
+      aiAnalysisStatus: 'failed',
+      radarStatus: 'awaiting_ai',
+      warnings: ['AI key missing'],
+    },
+    { contentHash: 'hash123', contentDate: '2026-12-05', pageCount: 1 },
+  );
+  assert.equal(validIngest.knowledgeUnits.length, 1);
+  assert.equal(validIngest.pageCount, 1);
+  assert.throws(() => validateParsedUploadResponse({ pages: [] }), /missing: extractedText, pages/i);
+
+  console.log('27. Testing tryGenerateEmbeddings graceful fallback & secret redaction...');
+  const prevGeminiKey = process.env.GEMINI_API_KEY;
+  delete process.env.GEMINI_API_KEY;
+  const capturedFailure: { message?: string; missingApiKey?: boolean } = {};
+  const fallbackVecs = await tryGenerateEmbeddings(['Chunk A', 'Chunk B'], {
+    onFailure: (info) => {
+      capturedFailure.message = info.message;
+      capturedFailure.missingApiKey = info.missingApiKey;
+    },
+  });
+  if (prevGeminiKey !== undefined) {
+    process.env.GEMINI_API_KEY = prevGeminiKey;
+  }
+  assert.equal(fallbackVecs.length, 2);
+  assert.deepEqual(fallbackVecs[0], []);
+  assert.deepEqual(fallbackVecs[1], []);
+  assert.notEqual(fallbackVecs[0], fallbackVecs[1]);
+  assert.equal(capturedFailure.missingApiKey, true);
+
+  const redacted = redactSensitiveText(
+    'Request failed with AIzaSyDummySecretKeyValue1234567890 and Authorization: Bearer eyJhbGci.token_val and api_key=secret123',
+  );
+  assert.ok(!redacted.includes('AIzaSyDummySecretKeyValue1234567890'));
+  assert.ok(!redacted.includes('eyJhbGci.token_val'));
+  assert.ok(!redacted.includes('secret123'));
 
   console.log('Deterministic unit tests PASSED.');
 }

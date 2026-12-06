@@ -1,12 +1,12 @@
 {
-  "projectId": "industrial-pottery-0ptg6",
-  "appId": "1:174193819493:web:57814a42a6974e88d46b8c",
-  "apiKey": "AIzaSyDwNfLwsVffNkJZ7Cdcbd3-W40BB5RPTHQ",
-  "authDomain": "industrial-pottery-0ptg6.firebaseapp.com",
-  "firestoreDatabaseId": "ai-studio-39befc58-0e3c-4d23-b6ee-07c203eeb24d",
-  "storageBucket": "industrial-pottery-0ptg6.firebasestorage.app",
-  "messagingSenderId": "174193819493",
+  "projectId": "echo-nexus-7198b",
+  "appId": "1:867697686178:web:97de6cb3b2e491ea2e09fb",
+  "apiKey": "AIzaSyAl1w2_u39Et-6Cov9koHB-L92I5_BBKh8",
+  "authDomain": "echo-nexus-7198b.firebaseapp.com",
+  "firestoreDatabaseId": "(default)",
+  "storageBucket": "echo-nexus-7198b.firebasestorage.app",
+  "messagingSenderId": "867697686178",
   "measurementId": "",
-  "oAuthClientId": "174193819493-cnbuntjg7s2bc5mpfv13ulogp278k97g.apps.googleusercontent.com",
+  "oAuthClientId": "",
   "recaptchaSiteKey": ""
 }

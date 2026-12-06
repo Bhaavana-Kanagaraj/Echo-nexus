@@ -48,9 +48,8 @@ const SECTION_TITLES: Record<NavSection, string> = {
   ask: 'Echo Ask',
   radar: 'Echo Radar',
   timeline: 'Echo Timeline',
-  nexus: 'Echo Nexus',
+  nexus: 'Echo Graph',
   conflicts: 'Echo Guardian',
-  about: 'About ECHO NEXUS',
   settings: 'Settings',
   help: 'Help & Support',
 };

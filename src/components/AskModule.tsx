@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
   AlertCircle,
@@ -6,12 +6,14 @@ import {
   Check,
   Copy,
   Eraser,
+  ExternalLink,
   History,
   Loader2,
   MessageSquarePlus,
   MessageSquareText,
   RefreshCw,
   Send,
+  Sparkles,
   ThumbsDown,
   ThumbsUp,
   Trash2,
@@ -27,9 +29,113 @@ interface AskModuleProps {
   documents: VaultDocument[];
   conversations: ConversationRecord[];
   initialQuestion?: string;
+  initialScope?: string;
   onClearInitialQuestion?: () => void;
   onRefresh: () => Promise<void>;
   onInspectCitation: (doc: VaultDocument, pageNumber: number, excerpt: string) => void;
+}
+
+const GENERIC_STARTER_HINTS = [
+  'What key architecture decisions and solutions are documented so far?',
+  'Which recurring issues or incident remediations should our team follow?',
+];
+
+function findCitationByMarker(
+  rawToken: string,
+  citations: Citation[],
+): { citation: Citation; index: number } | null {
+  if (!citations || citations.length === 0) return null;
+  const srcMatch = rawToken.match(/^\[SRC-(\d+)\]$/i);
+  if (srcMatch) {
+    const num = Number(srcMatch[1]);
+    const exactIdx = citations.findIndex(
+      (c) => c.sourceId.toUpperCase() === `SRC-${num}`,
+    );
+    if (exactIdx >= 0) return { citation: citations[exactIdx], index: exactIdx };
+    if (num >= 1 && num <= citations.length) {
+      return { citation: citations[num - 1], index: num - 1 };
+    }
+  }
+  const numMatch = rawToken.match(/^\[(\d+)\]$/);
+  if (numMatch) {
+    const idx = Number(numMatch[1]) - 1;
+    if (idx >= 0 && idx < citations.length) {
+      return { citation: citations[idx], index: idx };
+    }
+  }
+  return null;
+}
+
+function renderBoldSegments(text: string, keyPrefix: string) {
+  const parts = text.split(/(\*\*[^*]+\*\*)/g);
+  return parts.map((part, i) => {
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      return (
+        <strong key={`${keyPrefix}_b_${i}`} className="font-semibold text-slate-950 dark:text-white">
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    return <Fragment key={`${keyPrefix}_t_${i}`}>{part}</Fragment>;
+  });
+}
+
+function renderFormattedAnswer(
+  content: string,
+  citations: Citation[] | undefined,
+  onBadgeClick: (citationIndex: number, citation: Citation) => void,
+) {
+  const list = citations || [];
+  const paragraphs = content.split(/\n{2,}/);
+
+  return (
+    <div className="space-y-3">
+      {paragraphs.map((paragraph, pIdx) => {
+        const tokens = paragraph.split(/(\[(?:SRC-)?\d+\])/gi);
+        return (
+          <p key={`p_${pIdx}`} className="whitespace-pre-wrap leading-relaxed">
+            {tokens.map((tok, tIdx) => {
+              if (/^\[(?:SRC-)?\d+\]$/i.test(tok)) {
+                const matched = findCitationByMarker(tok, list);
+                if (matched) {
+                  const displayNum = matched.index + 1;
+                  return (
+                    <button
+                      key={`cit_${pIdx}_${tIdx}`}
+                      type="button"
+                      onClick={() => onBadgeClick(matched.index, matched.citation)}
+                      title={`View Source [${displayNum}]: ${matched.citation.documentTitle} (p. ${matched.citation.pageNumber})`}
+                      className="inline-flex items-center justify-center align-baseline mx-0.5 px-1.5 py-0.5 rounded bg-[#7C3AED]/15 hover:bg-[#7C3AED] text-violet-700 hover:text-white dark:bg-[#7C3AED]/25 dark:hover:bg-[#7C3AED] dark:text-violet-200 border border-[#7C3AED]/40 font-mono text-[11px] font-semibold leading-none transition-colors cursor-pointer"
+                    >
+                      [{displayNum}]
+                    </button>
+                  );
+                }
+              }
+              return (
+                <Fragment key={`seg_${pIdx}_${tIdx}`}>
+                  {renderBoldSegments(tok, `${pIdx}_${tIdx}`)}
+                </Fragment>
+              );
+            })}
+          </p>
+        );
+      })}
+    </div>
+  );
+}
+
+function getProjectBadgeStyle(projectName: string): string {
+  if (projectName === 'Atlas') {
+    return 'bg-cyan-50 text-cyan-700 border-cyan-200 dark:bg-cyan-500/15 dark:text-cyan-300 dark:border-cyan-500/35';
+  }
+  if (projectName === 'Nova') {
+    return 'bg-violet-50 text-violet-700 border-violet-200 dark:bg-[#7C3AED]/20 dark:text-violet-300 dark:border-[#7C3AED]/45';
+  }
+  if (projectName === 'Core Platform') {
+    return 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/35';
+  }
+  return 'bg-slate-100 text-slate-700 border-slate-200 dark:bg-white/10 dark:text-slate-300 dark:border-white/15';
 }
 
 export function AskModule({
@@ -38,6 +144,7 @@ export function AskModule({
   documents,
   conversations,
   initialQuestion,
+  initialScope,
   onClearInitialQuestion,
   onRefresh,
   onInspectCitation,
@@ -50,61 +157,43 @@ export function AskModule({
   const [error, setError] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [showMobileHistory, setShowMobileHistory] = useState(false);
+  const [highlightedCitationKey, setHighlightedCitationKey] = useState<string | null>(null);
   const lastAutoSentRef = useRef<string>('');
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
   const projects = useMemo(() => {
-    return ['ALL', ...Array.from(new Set(documents.map((d) => d.projectName))).sort()];
+    const docProjects = Array.from(
+      new Set(documents.map((d) => d.projectName).filter(Boolean)),
+    ).sort();
+    return ['ALL', ...docProjects];
   }, [documents]);
 
-  const dynamicSuggestions = useMemo(() => {
+  const starterPrompts = useMemo(() => {
+    const dynamic: string[] = [];
     const completed = documents.filter(
       (d) => d.processingStatus === 'completed' || d.processingStatus === 'awaiting_ai',
     );
     const sourceDocs = completed.length > 0 ? completed : documents;
-    if (sourceDocs.length === 0) return [];
-
-    const suggestions: string[] = [];
-    const primary = sourceDocs[0];
-    if (primary.suggestedQuestions && primary.suggestedQuestions.length > 0) {
-      suggestions.push(primary.suggestedQuestions[0]);
-    } else {
-      suggestions.push(`Summarize the key findings and decisions in "${primary.title}".`);
+    for (const docItem of sourceDocs) {
+      for (const q of docItem.suggestedQuestions || []) {
+        if (q && q.trim()) dynamic.push(q.trim());
+      }
+      if (dynamic.length < 3 && docItem.title) {
+        dynamic.push(`What key findings and decisions are documented in "${docItem.title}"?`);
+      }
+      if (dynamic.length >= 4) break;
     }
-
-    const uniqueProjects = Array.from(
-      new Set(sourceDocs.map((d) => d.projectName).filter(Boolean)),
-    );
-    if (uniqueProjects.length >= 2) {
-      suggestions.push(
-        `Compare decisions and approaches between ${uniqueProjects[0]} and ${uniqueProjects[1]}.`,
-      );
-    } else if (sourceDocs.length >= 2) {
-      suggestions.push(
-        `What changed between "${sourceDocs[1].title}" and "${sourceDocs[0].title}"?`,
-      );
+    if (dynamic.length === 0) {
+      return GENERIC_STARTER_HINTS;
     }
-
-    const topicDoc =
-      sourceDocs.find(
-        (d) => (d.topics && d.topics.length > 0) || (d.problems && d.problems.length > 0),
-      ) || primary;
-    if (topicDoc.problems && topicDoc.problems.length > 0) {
-      suggestions.push(
-        `What caused "${topicDoc.problems[0]}" in ${topicDoc.projectName} and how was it fixed?`,
-      );
-    } else if (topicDoc.topics && topicDoc.topics.length > 0) {
-      suggestions.push(`What does "${topicDoc.title}" explain about ${topicDoc.topics[0]}?`);
-    } else {
-      suggestions.push(`What next steps were documented for ${topicDoc.projectName}?`);
-    }
-
-    return Array.from(new Set(suggestions)).slice(0, 3);
+    return Array.from(new Set(dynamic)).slice(0, 4);
   }, [documents]);
 
   function startNewConversation() {
     setActiveConversationId(undefined);
     setMessages([]);
     setError(null);
+    setHighlightedCitationKey(null);
     setShowMobileHistory(false);
   }
 
@@ -113,6 +202,7 @@ export function AskModule({
     setProjectFilter(conv.projectFilter || 'ALL');
     setMessages(conv.messages || []);
     setError(null);
+    setHighlightedCitationKey(null);
     setShowMobileHistory(false);
   }
 
@@ -129,7 +219,14 @@ export function AskModule({
     setActiveConversationId(undefined);
     setMessages([]);
     setError(null);
+    setHighlightedCitationKey(null);
   }, [workspaceId]);
+
+  useEffect(() => {
+    if (messages.length > 0) {
+      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    }
+  }, [messages.length, loading]);
 
   async function submitQuestion(rawQuestion: string, overrideScope?: string) {
     const question = rawQuestion.trim();
@@ -141,6 +238,7 @@ export function AskModule({
     }
 
     setError(null);
+    setHighlightedCitationKey(null);
     const userMsg: AskMessage = {
       id: `u_${Date.now()}`,
       role: 'user',
@@ -233,10 +331,10 @@ export function AskModule({
   useEffect(() => {
     if (initialQuestion && initialQuestion !== lastAutoSentRef.current) {
       lastAutoSentRef.current = initialQuestion;
-      void submitQuestion(initialQuestion, 'ALL');
+      void submitQuestion(initialQuestion, initialScope || 'ALL');
       onClearInitialQuestion?.();
     }
-  }, [initialQuestion]);
+  }, [initialQuestion, initialScope]);
 
   function handleCitationClick(c: Citation) {
     const docMatch = documents.find((d) => d.id === c.documentId);
@@ -245,14 +343,26 @@ export function AskModule({
     }
   }
 
+  function handleInlineCitationBadgeClick(msgId: string, citationIdx: number) {
+    const key = `${msgId}_${citationIdx}`;
+    setHighlightedCitationKey(key);
+    const el = document.getElementById(`citation-card-${key}`);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+    setTimeout(() => {
+      setHighlightedCitationKey((cur) => (cur === key ? null : cur));
+    }, 2600);
+  }
+
   return (
-    <div className="h-[calc(100vh-140px)] min-h-[540px] flex flex-col gap-4">
+    <div className="h-[calc(100vh-140px)] min-h-[560px] flex flex-col gap-4">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold text-slate-900 dark:text-white">Echo Ask</h1>
           <p className="text-sm text-slate-600 dark:text-slate-400">
-            Ask questions about organizational knowledge using Semantic Search with clickable page
-            citations.
+            Evidence-grounded organizational Q&amp;A with inline citation badges and page-level
+            document verification.
           </p>
         </div>
 
@@ -261,9 +371,9 @@ export function AskModule({
             <button
               type="button"
               onClick={() => setShowMobileHistory((v) => !v)}
-              className="lg:hidden inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-white/5 border border-slate-200 dark:border-[#1F2436] text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
+              className="lg:hidden inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-[#11131D] border border-slate-200 dark:border-[#1F2436] text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
             >
-              <History className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+              <History className="w-3.5 h-3.5 text-[#7C3AED] dark:text-violet-400" />
               <span>History ({conversations.length})</span>
             </button>
           )}
@@ -271,9 +381,9 @@ export function AskModule({
           <button
             type="button"
             onClick={startNewConversation}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-slate-50 dark:bg-white/5 dark:hover:bg-white/10 border border-slate-200 dark:border-[#1F2436] text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-slate-50 dark:bg-[#11131D] dark:hover:bg-white/[0.04] border border-slate-200 dark:border-[#1F2436] text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
           >
-            <MessageSquarePlus className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+            <MessageSquarePlus className="w-3.5 h-3.5 text-[#7C3AED] dark:text-violet-400" />
             <span>New Thread</span>
           </button>
 
@@ -281,7 +391,7 @@ export function AskModule({
             <button
               type="button"
               onClick={startNewConversation}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-slate-50 dark:bg-white/5 dark:hover:bg-white/10 border border-slate-200 dark:border-[#1F2436] text-xs font-medium text-slate-600 dark:text-slate-300 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-slate-50 dark:bg-[#11131D] dark:hover:bg-white/[0.04] border border-slate-200 dark:border-[#1F2436] text-xs font-medium text-slate-600 dark:text-slate-300 cursor-pointer"
             >
               <Eraser className="w-3.5 h-3.5" />
               <span>Clear</span>
@@ -290,17 +400,17 @@ export function AskModule({
 
           <div className="flex items-center gap-2">
             <label htmlFor="ask-project-scope" className="text-xs text-slate-500 dark:text-slate-400">
-              Project:
+              Scope:
             </label>
             <select
               id="ask-project-scope"
               value={projectFilter}
               onChange={(e) => setProjectFilter(e.target.value)}
-              className="px-3 py-1.5 rounded-lg bg-white dark:bg-[#11131D] border border-slate-200 dark:border-[#1F2436] text-xs font-medium text-slate-800 dark:text-white focus:outline-none focus:border-indigo-500"
+              className="px-3 py-1.5 rounded-lg bg-white dark:bg-[#11131D] border border-slate-200 dark:border-[#1F2436] text-xs font-medium text-slate-800 dark:text-white focus:outline-none focus:border-[#7C3AED]"
             >
               {projects.map((p) => (
                 <option key={p} value={p}>
-                  {p === 'ALL' ? 'All Projects' : p}
+                  {p === 'ALL' ? 'All Workspaces' : p}
                 </option>
               ))}
             </select>
@@ -320,8 +430,8 @@ export function AskModule({
           >
             <div className="px-4 py-3 border-b border-slate-100 dark:border-[#1F2436] flex items-center justify-between text-xs font-semibold text-slate-700 dark:text-slate-300">
               <span className="flex items-center gap-2">
-                <History className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
-                <span>Saved Conversations</span>
+                <History className="w-3.5 h-3.5 text-[#7C3AED] dark:text-violet-400" />
+                <span>Research Threads</span>
               </span>
               {showMobileHistory && (
                 <button
@@ -334,13 +444,13 @@ export function AskModule({
                 </button>
               )}
             </div>
-            <div className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-white/10">
+            <div className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-[#1F2436]">
               {conversations.map((conv) => (
                 <div
                   key={conv.id}
                   className={`px-3.5 py-3 flex items-start justify-between gap-2 transition-colors ${
                     conv.id === activeConversationId
-                      ? 'bg-indigo-50 dark:bg-indigo-500/15'
+                      ? 'bg-violet-50 dark:bg-[#7C3AED]/15 border-l-2 border-l-[#7C3AED]'
                       : 'hover:bg-slate-50 dark:hover:bg-white/[0.03]'
                   }`}
                 >
@@ -349,11 +459,11 @@ export function AskModule({
                     onClick={() => loadConversation(conv)}
                     className="flex-1 text-left min-w-0 space-y-0.5 cursor-pointer"
                   >
-                    <p className="text-xs font-medium text-slate-800 dark:text-slate-200 truncate">
+                    <p className="text-xs font-medium text-slate-800 dark:text-slate-200 line-clamp-2">
                       {conv.title}
                     </p>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      {conv.projectFilter === 'ALL' ? 'All Projects' : conv.projectFilter} ·{' '}
+                      {conv.projectFilter === 'ALL' ? 'All Workspaces' : conv.projectFilter} ·{' '}
                       {conv.messages?.length || 0} msgs
                     </p>
                   </button>
@@ -378,33 +488,57 @@ export function AskModule({
         >
           <div className="flex-1 overflow-y-auto p-6 space-y-6">
             {messages.length === 0 ? (
-              <div className="h-full flex flex-col items-center justify-center text-center max-w-xl mx-auto space-y-5">
-                <MessageSquareText className="w-8 h-8 text-indigo-600 dark:text-indigo-400" />
-                <div className="space-y-1.5">
-                  <h2 className="text-base font-semibold text-slate-900 dark:text-white">
-                    Ask Echo Ask about your organization&apos;s documents
+              <div className="h-full flex flex-col items-center justify-center text-center max-w-2xl mx-auto space-y-6">
+                <div className="w-12 h-12 rounded-2xl bg-[#7C3AED]/15 border border-[#7C3AED]/30 flex items-center justify-center">
+                  <MessageSquareText className="w-6 h-6 text-[#7C3AED] dark:text-violet-400" />
+                </div>
+                <div className="space-y-2">
+                  <h2 className="text-lg font-semibold text-slate-900 dark:text-white">
+                    Research past incidents, decisions &amp; architecture runbooks
                   </h2>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                    Answers cite exact pages from your uploaded Knowledge Units. If the information is
-                    missing, Echo Ask tells you clearly.
+                  <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed max-w-lg mx-auto">
+                    Every answer synthesizes your organization&apos;s verified records with inline{' '}
+                    <span className="font-mono text-violet-600 dark:text-violet-300">[1]</span>{' '}
+                    <span className="font-mono text-violet-600 dark:text-violet-300">[2]</span>{' '}
+                    citation badges and exact page evidence cards.
                   </p>
                 </div>
-                <div className="w-full space-y-2">
-                  {dynamicSuggestions.length > 0 ? (
-                    dynamicSuggestions.map((q) => (
-                      <button
-                        key={q}
-                        type="button"
-                        onClick={() => void submitQuestion(q)}
-                        className="w-full text-left px-4 py-2.5 rounded-lg bg-slate-50 hover:bg-indigo-50 dark:bg-[#090A0F] dark:hover:bg-white/[0.04] border border-slate-200 dark:border-[#1F2436] text-xs text-slate-700 hover:text-indigo-700 dark:text-slate-300 dark:hover:text-white transition-colors cursor-pointer"
-                      >
-                        {q}
-                      </button>
-                    ))
-                  ) : (
-                    <div className="px-4 py-3 rounded-lg bg-slate-50 dark:bg-[#090A0F] border border-dashed border-slate-300 dark:border-white/15 text-xs text-slate-500 dark:text-slate-400">
-                      Upload documents or meeting notes in Echo Vault to search your team&apos;s
-                      knowledge base.
+
+                <div className="w-full space-y-2.5 text-left">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500 px-1">
+                    Suggested Starter Prompts
+                  </p>
+                  {starterPrompts.map((q) => (
+                    <button
+                      key={q}
+                      type="button"
+                      onClick={() => void submitQuestion(q)}
+                      className="w-full flex items-center justify-between gap-3 text-left px-4 py-3 rounded-xl bg-slate-50 hover:bg-violet-50 dark:bg-[#090A0F] dark:hover:bg-[#7C3AED]/10 border border-slate-200 dark:border-[#1F2436] hover:border-[#7C3AED]/45 text-xs font-medium text-slate-700 hover:text-violet-700 dark:text-slate-200 dark:hover:text-white transition-colors cursor-pointer"
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <Sparkles className="w-3.5 h-3.5 text-[#7C3AED] dark:text-violet-400 shrink-0" />
+                        <span>{q}</span>
+                      </span>
+                      <span className="text-[11px] font-mono text-slate-400 shrink-0">Ask -&gt;</span>
+                    </button>
+                  ))}
+
+                  {conversations.length > 0 && (
+                    <div className="pt-2 flex flex-wrap items-center justify-center gap-2">
+                      <span className="text-[11px] text-slate-400">
+                        Or resume a pre-loaded research thread:
+                      </span>
+                      {conversations.slice(0, 2).map((conv) => (
+                        <button
+                          key={conv.id}
+                          type="button"
+                          onClick={() => loadConversation(conv)}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#7C3AED]/10 hover:bg-[#7C3AED]/20 border border-[#7C3AED]/30 text-[11px] font-medium text-violet-700 dark:text-violet-300 cursor-pointer"
+                        >
+                          <History className="w-3 h-3" />
+                          <span className="truncate max-w-[240px]">{conv.title}</span>
+                        </button>
+                      ))}
                     </div>
                   )}
                 </div>
@@ -418,14 +552,14 @@ export function AskModule({
                   }`}
                 >
                   <div
-                    className={`max-w-3xl rounded-xl p-4 text-sm leading-relaxed ${
+                    className={`max-w-3xl w-full sm:w-auto rounded-xl p-4 text-sm ${
                       msg.role === 'user'
                         ? 'bg-[#7C3AED] text-white shadow-xs'
                         : 'bg-slate-50 dark:bg-[#090A0F] border border-slate-200 dark:border-[#1F2436] text-slate-800 dark:text-slate-200'
                     }`}
                   >
                     {msg.role === 'assistant' && msg.scopeMismatch && (
-                      <div className="mb-3 flex items-center gap-2 text-xs text-indigo-700 dark:text-indigo-300">
+                      <div className="mb-3 flex items-center gap-2 text-xs text-violet-700 dark:text-violet-300">
                         <AlertCircle className="w-4 h-4 shrink-0" />
                         <span>
                           Currently searching only{' '}
@@ -456,10 +590,17 @@ export function AskModule({
                         </div>
                       )}
 
-                    <p className="whitespace-pre-wrap">{msg.content}</p>
+                    {msg.role === 'assistant' ? (
+                      renderFormattedAnswer(msg.content, msg.citations, (_citIdx, cit) => {
+                        handleInlineCitationBadgeClick(msg.id, _citIdx);
+                        if (!documents.some((d) => d.id === cit.documentId)) return;
+                      })
+                    ) : (
+                      <p className="whitespace-pre-wrap leading-relaxed">{msg.content}</p>
+                    )}
 
                     {msg.role === 'assistant' && msg.missingInformation && (
-                      <p className="mt-2 text-xs text-amber-700 dark:text-amber-200/90">
+                      <p className="mt-2.5 text-xs text-amber-700 dark:text-amber-200/90">
                         Not covered in records: {msg.missingInformation}
                       </p>
                     )}
@@ -474,10 +615,10 @@ export function AskModule({
                               type="button"
                               disabled={loading || !prevQuestion}
                               onClick={() => void submitQuestion(prevQuestion, targetScope)}
-                              className="px-3 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-700 dark:bg-indigo-600/20 dark:hover:bg-indigo-600/35 dark:border-indigo-500/40 dark:text-indigo-200 text-xs font-medium transition-colors cursor-pointer"
+                              className="px-3 py-1.5 rounded-lg bg-violet-50 hover:bg-violet-100 border border-violet-200 text-violet-700 dark:bg-[#7C3AED]/20 dark:hover:bg-[#7C3AED]/35 dark:border-[#7C3AED]/45 dark:text-violet-200 text-xs font-medium transition-colors cursor-pointer"
                             >
                               {targetScope === 'ALL'
-                                ? 'Search All Projects'
+                                ? 'Search All Workspaces'
                                 : `Search ${targetScope}`}
                             </button>
                           );
@@ -486,35 +627,72 @@ export function AskModule({
                     )}
 
                     {msg.citations && msg.citations.length > 0 && (
-                      <div className="mt-4 pt-3 border-t border-slate-200 dark:border-[#1F2436] space-y-2">
-                        <p className="text-xs font-semibold text-slate-600 dark:text-slate-400">
-                          Sources
-                        </p>
-                        <div className="grid sm:grid-cols-2 gap-2">
-                          {msg.citations.map((c, idx) => (
-                            <button
-                              key={`${c.documentId}_${c.pageNumber}_${idx}`}
-                              type="button"
-                              onClick={() => handleCitationClick(c)}
-                              className="text-left p-3 rounded-lg bg-white hover:bg-indigo-50/70 dark:bg-white/[0.03] dark:hover:bg-indigo-600/10 border border-slate-200 dark:border-[#1F2436] hover:border-indigo-300 dark:hover:border-indigo-500/40 transition-colors space-y-1 cursor-pointer"
-                            >
-                              <div className="flex items-center justify-between gap-2 text-xs">
-                                <span className="font-medium text-indigo-600 dark:text-indigo-300 truncate flex items-center gap-1.5">
-                                  <BookOpen className="w-3.5 h-3.5 shrink-0" />
-                                  <span className="truncate">{c.documentTitle}</span>
-                                </span>
-                                <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
-                                  p. {c.pageNumber}
-                                </span>
-                              </div>
-                              <p className="text-xs text-slate-500 dark:text-slate-400">
-                                {c.projectName} · {c.contentDate}
-                              </p>
-                              <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-2">
-                                &ldquo;{c.supportingExcerpt}&rdquo;
-                              </p>
-                            </button>
-                          ))}
+                      <div className="mt-4 pt-3.5 border-t border-slate-200 dark:border-[#1F2436] space-y-2.5">
+                        <div className="flex items-center justify-between">
+                          <p className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                            <BookOpen className="w-3.5 h-3.5 text-[#7C3AED] dark:text-violet-400" />
+                            <span>
+                              Source Citations &amp; Page Evidence ({msg.citations.length})
+                            </span>
+                          </p>
+                          <span className="text-[11px] text-slate-400">
+                            Click card to inspect page
+                          </span>
+                        </div>
+                        <div className="grid sm:grid-cols-2 gap-2.5">
+                          {msg.citations.map((c, idx) => {
+                            const citKey = `${msg.id}_${idx}`;
+                            const isHighlighted = highlightedCitationKey === citKey;
+                            const canInspect = documents.some((d) => d.id === c.documentId);
+                            return (
+                              <button
+                                id={`citation-card-${citKey}`}
+                                key={`${c.documentId}_${c.pageNumber}_${idx}`}
+                                type="button"
+                                onClick={() => handleCitationClick(c)}
+                                className={`text-left p-3 rounded-xl bg-white dark:bg-[#11131D] border transition-all space-y-1.5 ${
+                                  canInspect ? 'cursor-pointer' : 'cursor-default'
+                                } ${
+                                  isHighlighted
+                                    ? 'border-[#7C3AED] ring-2 ring-[#7C3AED]/45 shadow-[0_0_18px_rgba(124,58,237,0.3)]'
+                                    : 'border-slate-200 dark:border-[#1F2436] hover:border-[#7C3AED]/50'
+                                }`}
+                              >
+                                <div className="flex items-start justify-between gap-2 text-xs">
+                                  <span className="inline-flex items-center gap-1.5 font-semibold text-slate-900 dark:text-white leading-snug min-w-0">
+                                    <span className="px-1.5 py-0.5 rounded bg-[#7C3AED]/15 text-violet-700 dark:bg-[#7C3AED]/25 dark:text-violet-200 border border-[#7C3AED]/35 font-mono text-[10.5px] shrink-0">
+                                      [{idx + 1}]
+                                    </span>
+                                    <span className="line-clamp-1">{c.documentTitle}</span>
+                                  </span>
+                                  {canInspect && (
+                                    <ExternalLink className="w-3 h-3 text-slate-400 shrink-0 mt-0.5" />
+                                  )}
+                                </div>
+
+                                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded border font-medium ${getProjectBadgeStyle(c.projectName)}`}
+                                  >
+                                    {c.projectName}
+                                  </span>
+                                  <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                                    p. {c.pageNumber}
+                                    {c.sectionTitle ? ` · ${c.sectionTitle}` : ''}
+                                  </span>
+                                  {c.contentDate && (
+                                    <span className="font-mono text-slate-400 dark:text-slate-500">
+                                      · {c.contentDate}
+                                    </span>
+                                  )}
+                                </div>
+
+                                <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed line-clamp-2 italic">
+                                  &ldquo;{c.supportingExcerpt}&rdquo;
+                                </p>
+                              </button>
+                            );
+                          })}
                         </div>
                       </div>
                     )}
@@ -589,8 +767,8 @@ export function AskModule({
 
             {loading && (
               <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-                <Loader2 className="w-4 h-4 animate-spin text-indigo-600 dark:text-indigo-400" />
-                <span>Searching documents and checking sources...</span>
+                <Loader2 className="w-4 h-4 animate-spin text-[#7C3AED] dark:text-violet-400" />
+                <span>Searching Knowledge Units and assembling page citations...</span>
               </div>
             )}
 
@@ -599,6 +777,7 @@ export function AskModule({
                 {error}
               </div>
             )}
+            <div ref={messagesEndRef} />
           </div>
 
           <form
@@ -612,8 +791,8 @@ export function AskModule({
               type="text"
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder="Ask a question or follow-up about your documents..."
-              className="flex-1 px-4 py-2.5 rounded-lg bg-white dark:bg-[#090A0F] border border-slate-200 dark:border-[#1F2436] focus:border-indigo-500 focus:outline-none text-sm text-slate-900 dark:text-white placeholder:text-slate-400"
+              placeholder="Ask a follow-up or search across your organization's documents..."
+              className="flex-1 px-4 py-2.5 rounded-lg bg-white dark:bg-[#090A0F] border border-slate-200 dark:border-[#1F2436] focus:border-[#7C3AED] focus:outline-none text-sm text-slate-900 dark:text-white placeholder:text-slate-400"
             />
             <button
               type="submit"

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
   FileText,
@@ -27,6 +27,8 @@ interface VaultModuleProps {
   user: User;
   workspaceId: string;
   documents: VaultDocument[];
+  initialFilter?: { search?: string; project?: string } | null;
+  onClearInitialFilter?: () => void;
   onRefresh: () => Promise<void>;
   onInspectDocument: (doc: VaultDocument) => void;
   onDiscoveryTriggered: (count: number, contradictionsCount: number) => void;
@@ -64,6 +66,8 @@ export function VaultModule({
   user,
   workspaceId,
   documents,
+  initialFilter,
+  onClearInitialFilter,
   onRefresh,
   onInspectDocument,
   onDiscoveryTriggered,
@@ -74,6 +78,14 @@ export function VaultModule({
   const [sortBy, setSortBy] = useState<'newest' | 'oldest' | 'title' | 'project'>('newest');
   const [showUpload, setShowUpload] = useState(false);
   const [dragActive, setDragActive] = useState(false);
+
+  useEffect(() => {
+    if (initialFilter) {
+      if (initialFilter.search !== undefined) setSearchQuery(initialFilter.search);
+      if (initialFilter.project) setProjectFilter(initialFilter.project);
+      onClearInitialFilter?.();
+    }
+  }, [initialFilter, onClearInitialFilter]);
 
   // Upload form state
   const [title, setTitle] = useState('');
@@ -130,6 +142,10 @@ export function VaultModule({
 
   async function processSelectedFile(file: File) {
     setFormError(null);
+    if (file.size > 10 * 1024 * 1024) {
+      setFormError('File exceeds the 10 MB upload limit. Please upload a smaller PDF, TXT, or MD file.');
+      return;
+    }
     setParsingFile(true);
     setUploadStage('reading');
     try {
@@ -151,6 +167,7 @@ export function VaultModule({
 
   async function handleFileSelect(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     await processSelectedFile(file);
   }
@@ -820,7 +837,7 @@ export function VaultModule({
                 &ldquo;{deleteTarget.title}&rdquo;
               </span>
               ? This also removes its Knowledge Units, Echo Timeline decisions, Echo Radar discoveries,
-              and Echo Nexus connections.
+              and Echo Graph connections.
             </p>
             <div className="flex items-center justify-end gap-3 pt-2">
               <button

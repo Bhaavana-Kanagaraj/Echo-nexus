@@ -76,9 +76,9 @@ const GUIDE_CARDS: Array<{
     ],
   },
   {
-    title: '5. Echo Nexus (Knowledge Graph)',
+    title: '5. Echo Graph (Knowledge Graph)',
     section: 'nexus',
-    cta: 'Open Echo Nexus',
+    cta: 'Open Echo Graph',
     icon: Network,
     description:
       'Visualize connections between organizational knowledge—projects, documents, problems, solutions, decisions, and Echo Radar discoveries.',
@@ -88,12 +88,12 @@ const GUIDE_CARDS: Array<{
     ],
   },
   {
-    title: '6. Settings, About & AI Status',
+    title: '6. Settings & AI Status',
     section: 'settings',
     cta: 'Open Settings',
     icon: ShieldCheck,
     description:
-      'Customize light or dark mode, manage notifications, inspect About ECHO NEXUS, check AI service health, or try the sample demo workspace.',
+      'Customize light or dark mode, manage notifications, check AI service health, or try the sample demo workspace.',
     steps: [
       'Update your display name or password and choose which alerts you want to receive.',
       'Load the Nexora Technologies Demo Workspace to explore ready-made sample documents.',
@@ -111,19 +111,11 @@ export function HelpModule({ onNavigate }: HelpModuleProps) {
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-400">
             Plain-English guide to using ECHO NEXUS modules: Echo Vault, Echo Ask, Echo Radar,
-            Echo Timeline, Echo Nexus, and Echo Guardian.
+            Echo Timeline, Echo Graph, and Echo Guardian.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 self-start">
-          <button
-            type="button"
-            onClick={() => onNavigate('about')}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#7C3AED] hover:bg-[#6D28D9] text-white text-xs font-medium transition-colors cursor-pointer"
-          >
-            <Sparkles className="w-3.5 h-3.5" />
-            <span>About ECHO NEXUS</span>
-          </button>
           <button
             type="button"
             onClick={() => onNavigate('timeline')}

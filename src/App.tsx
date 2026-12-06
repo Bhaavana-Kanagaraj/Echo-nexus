@@ -27,7 +27,6 @@ import {
 } from './services/workspaceService.ts';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { AuthGate, VerifyEmailGate } from './components/AuthGate.tsx';
-import { AboutEchoNexus } from './components/AboutEchoNexus.tsx';
 import { Sidebar } from './components/Sidebar.tsx';
 import { TopBar } from './components/TopBar.tsx';
 import { OverviewModule } from './components/OverviewModule.tsx';
@@ -77,9 +76,6 @@ function applyThemeToDocument(mode: ThemeMode) {
 }
 
 function readInitialSectionFromPath(): NavSection {
-  if (typeof window !== 'undefined' && window.location.pathname === '/about') {
-    return 'about';
-  }
   return 'overview';
 }
 
@@ -104,10 +100,12 @@ function EchoNexusApp() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [quickAskPrompt, setQuickAskPrompt] = useState<string>('');
+  const [quickAskScope, setQuickAskScope] = useState<string>('ALL');
   const [discoveryBanner, setDiscoveryBanner] = useState<string | null>(null);
   const [nexusFilter, setNexusFilter] = useState<{ project?: string; search?: string } | null>(
     null,
   );
+  const [vaultFilter, setVaultFilter] = useState<{ search?: string; project?: string } | null>(null);
 
   const [inspectedDoc, setInspectedDoc] = useState<{
     doc: VaultDocument;
@@ -132,17 +130,11 @@ function EchoNexusApp() {
   }, [theme]);
 
   useEffect(() => {
+    clearLocalSessionUser();
     const unsub = onAuthStateChanged(auth, (firebaseUser) => {
-      if (firebaseUser) {
-        clearLocalSessionUser();
-        setUser(firebaseUser);
-        setAuthReady(true);
-        return;
-      }
-      const localUser = readLocalSessionUser();
-      setUser(localUser);
+      setUser(firebaseUser);
       setAuthReady(true);
-      if (!localUser) {
+      if (!firebaseUser) {
         setWorkspaces([]);
         setActiveWorkspaceId('');
         setWorkspaceData(EMPTY_DATA);
@@ -155,11 +147,8 @@ function EchoNexusApp() {
 
   const handleSelectSection = useCallback((section: NavSection) => {
     setActiveSection(section);
-    if (typeof window !== 'undefined') {
-      const targetPath = section === 'about' ? '/about' : '/';
-      if (window.location.pathname !== targetPath) {
-        window.history.pushState(null, '', targetPath);
-      }
+    if (typeof window !== 'undefined' && window.location.pathname !== '/') {
+      window.history.pushState(null, '', '/');
     }
   }, []);
 
@@ -172,7 +161,10 @@ function EchoNexusApp() {
       setActiveSection('overview');
       return;
     }
-    if (isEmailVerified && window.location.pathname === '/signin') {
+    if (
+      isEmailVerified &&
+      (window.location.pathname === '/signin' || window.location.pathname === '/about')
+    ) {
       window.history.replaceState(null, '', '/');
       setActiveSection('overview');
     }
@@ -188,7 +180,10 @@ function EchoNexusApp() {
         setActiveSection('overview');
         return;
       }
-      setActiveSection(window.location.pathname === '/about' ? 'about' : 'overview');
+      if (window.location.pathname === '/about') {
+        window.history.replaceState(null, '', '/');
+      }
+      setActiveSection('overview');
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
@@ -331,15 +326,6 @@ function EchoNexusApp() {
     }
   }
 
-  function handleLocalAuthSuccess(localUser: User) {
-    setUser(localUser);
-    setAuthReady(true);
-    setActiveSection('overview');
-    if (typeof window !== 'undefined' && window.location.pathname !== '/') {
-      window.history.replaceState(null, '', '/');
-    }
-  }
-
   async function handleSignOut() {
     clearLocalSessionUser();
     setUser(null);
@@ -362,7 +348,7 @@ function EchoNexusApp() {
   }
 
   if (!user) {
-    return <AuthGate initialMode="login" onLocalAuthSuccess={handleLocalAuthSuccess} />;
+    return <AuthGate initialMode="login" />;
   }
 
   if (!isEmailVerified) {
@@ -516,6 +502,8 @@ function EchoNexusApp() {
               user={user}
               workspaceId={activeWorkspaceId}
               documents={workspaceData.documents}
+              initialFilter={vaultFilter}
+              onClearInitialFilter={() => setVaultFilter(null)}
               onRefresh={() => refreshWorkspaceData(activeWorkspaceId)}
               onInspectDocument={(docItem) => setInspectedDoc({ doc: docItem })}
               onDiscoveryTriggered={(count, contradictionsCount) => {
@@ -544,7 +532,11 @@ function EchoNexusApp() {
               documents={workspaceData.documents}
               conversations={workspaceData.conversations}
               initialQuestion={quickAskPrompt}
-              onClearInitialQuestion={() => setQuickAskPrompt('')}
+              initialScope={quickAskScope}
+              onClearInitialQuestion={() => {
+                setQuickAskPrompt('');
+                setQuickAskScope('ALL');
+              }}
               onRefresh={() => refreshWorkspaceData(activeWorkspaceId)}
               onInspectCitation={(docItem, page, excerpt) =>
                 setInspectedDoc({ doc: docItem, page, excerpt })
@@ -600,19 +592,30 @@ function EchoNexusApp() {
 
           {activeSection === 'nexus' && (
             <NexusModule
+              user={user}
+              workspaceId={activeWorkspaceId}
               graphNodes={workspaceData.graphNodes}
               graphEdges={workspaceData.graphEdges}
               documents={workspaceData.documents}
+              decisions={workspaceData.decisions}
               discoveries={workspaceData.discoveries}
               theme={theme}
               initialFilter={nexusFilter}
               onClearInitialFilter={() => setNexusFilter(null)}
               onInspectDocument={(docItem) => setInspectedDoc({ doc: docItem })}
+              onOpenInVault={(docItem, query, projName) => {
+                setVaultFilter({
+                  search: docItem?.title || query || '',
+                  project: docItem ? 'ALL' : projName || 'ALL',
+                });
+                handleSelectSection('vault');
+              }}
+              onAskAboutNode={(question, projName) => {
+                setQuickAskScope(projName || 'ALL');
+                setQuickAskPrompt(question);
+                handleSelectSection('ask');
+              }}
             />
-          )}
-
-          {activeSection === 'about' && (
-            <AboutEchoNexus user={user} onNavigate={handleSelectSection} />
           )}
 
           {activeSection === 'settings' && (

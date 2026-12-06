@@ -117,6 +117,13 @@ export function getGeminiStatusSnapshot() {
   };
 }
 
+export function redactSensitiveText(raw: string): string {
+  return String(raw || '')
+    .replace(/AIza[0-9A-Za-z_-]{20,}/g, '[REDACTED_API_KEY]')
+    .replace(/(Bearer\s+)[A-Za-z0-9._-]+/gi, '$1[REDACTED_TOKEN]')
+    .replace(/((?:api[_-]?key|token|secret|password)\s*[=:]\s*)[^\s,;'"&}]+/gi, '$1[REDACTED]');
+}
+
 export function isGeminiConfigured(): boolean {
   return Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim().length > 0);
 }
@@ -665,12 +672,32 @@ export async function generateEmbeddings(texts: string[]): Promise<number[][]> {
 }
 
 /**
- * Generates embeddings while gracefully degrading to empty vectors [] if embedding quota
- * is exhausted, allowing local lexical, phrase, acronym, and facet retrieval to proceed.
+ * Generates embeddings while gracefully degrading to empty vectors [] if Gemini API keys
+ * are unconfigured, embedding quota is exhausted, or transient API errors occur,
+ * allowing local lexical, phrase, acronym, and facet retrieval to proceed.
  */
-export async function tryGenerateEmbeddings(texts: string[]): Promise<number[][]> {
+export async function tryGenerateEmbeddings(
+  texts: string[],
+  options?: {
+    onFailure?: (details: {
+      message: string;
+      isQuotaOrRateLimit: boolean;
+      missingApiKey: boolean;
+    }) => void;
+  },
+): Promise<number[][]> {
   if (texts.length === 0) return [];
-  const results: number[][] = new Array(texts.length).fill([]);
+  const results: number[][] = Array.from({ length: texts.length }, () => []);
+
+  if (!isGeminiConfigured()) {
+    options?.onFailure?.({
+      message: 'GEMINI_API_KEY is not configured on the server.',
+      isQuotaOrRateLimit: false,
+      missingApiKey: true,
+    });
+    return results;
+  }
+
   const indexByText = new Map<string, number[]>();
 
   texts.forEach((t, i) => {
@@ -694,11 +721,27 @@ export async function tryGenerateEmbeddings(texts: string[]): Promise<number[][]
       });
     } catch (err) {
       const info = classifyGeminiError(err);
+      const safeMessage = redactSensitiveText(
+        err instanceof Error ? err.message : String(err || 'Embedding generation failed'),
+      );
       if (info.isQuotaOrRateLimit) {
+        options?.onFailure?.({
+          message: safeMessage,
+          isQuotaOrRateLimit: true,
+          missingApiKey: false,
+        });
         // Stop making embedding API calls for the rest of this batch; local retrieval handles remaining chunks
         break;
       }
-      throw err;
+      console.error(
+        `[intelligence] Embedding batch failed cleanly; falling back to local chunk indexing: ${safeMessage}`,
+      );
+      options?.onFailure?.({
+        message: safeMessage,
+        isQuotaOrRateLimit: false,
+        missingApiKey: false,
+      });
+      break;
     }
   }
   return results;

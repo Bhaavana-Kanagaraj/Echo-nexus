@@ -162,15 +162,30 @@ export interface RadarDiscovery {
   updatedAt?: unknown;
 }
 
+export type GraphNodeType =
+  | 'project'
+  | 'document'
+  | 'decision'
+  | 'incident'
+  | 'solution'
+  | 'discovery'
+  | 'postmortem'
+  | 'architecture_decision'
+  | 'runbook'
+  | 'service';
+
 export interface GraphNodeRecord {
   id: string;
   workspaceId: string;
   ownerId: string;
-  nodeType: 'project' | 'document' | 'decision' | 'incident' | 'solution' | 'discovery';
+  nodeType: GraphNodeType;
   label: string;
   projectName: string;
   documentId: string;
   summary: string;
+  confidence?: number;
+  linkedDecisions?: string[];
+  docCategory?: DocumentType;
   createdAt?: unknown;
 }
 
@@ -209,6 +224,7 @@ export interface Citation {
   documentTitle: string;
   projectName: string;
   pageNumber: number;
+  sectionTitle?: string;
   supportingExcerpt: string;
   contentDate: string;
 }
@@ -261,6 +277,5 @@ export type NavSection =
   | 'timeline'
   | 'nexus'
   | 'conflicts'
-  | 'about'
   | 'settings'
   | 'help';

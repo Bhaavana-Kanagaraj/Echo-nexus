@@ -3,7 +3,6 @@ import {
   Clock,
   FolderOpen,
   HelpCircle,
-  Info,
   LayoutDashboard,
   LogOut,
   MessageSquareText,
@@ -39,9 +38,8 @@ const PRIMARY_NAV: Array<{
   { id: 'ask', label: 'Echo Ask', icon: MessageSquareText },
   { id: 'radar', label: 'Echo Radar', icon: Sparkles },
   { id: 'timeline', label: 'Echo Timeline', icon: Clock },
-  { id: 'nexus', label: 'Echo Nexus', icon: Network },
+  { id: 'nexus', label: 'Echo Graph', icon: Network },
   { id: 'conflicts', label: 'Echo Guardian', icon: AlertTriangle },
-  { id: 'about', label: 'About ECHO NEXUS', icon: Info },
 ];
 
 const SECONDARY_NAV: Array<{

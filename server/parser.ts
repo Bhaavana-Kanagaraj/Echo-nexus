@@ -24,73 +24,96 @@ export async function parsePdfBuffer(buffer: Buffer): Promise<ParsedDocumentResu
     verbosity: 0,
   });
 
-  const pdf = await loadingTask.promise;
-  const pages: ParsedPage[] = [];
-  const textSegments: string[] = [];
+  let pdf: Awaited<typeof loadingTask.promise> | null = null;
+  try {
+    pdf = await loadingTask.promise;
+    const pages: ParsedPage[] = [];
+    const textSegments: string[] = [];
 
-  for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
-    const page = await pdf.getPage(pageNum);
-    const content = await page.getTextContent();
+    for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
+      const page = await pdf.getPage(pageNum);
+      const content = await page.getTextContent();
 
-    // Reconstruct lines using PDF item hasEOL / Y-coordinate changes so tables and sections remain intact
-    const lines: string[] = [];
-    let currentLine: string[] = [];
-    let lastY: number | null = null;
+      // Reconstruct lines using PDF item hasEOL / Y-coordinate changes so tables and sections remain intact
+      const lines: string[] = [];
+      let currentLine: string[] = [];
+      let lastY: number | null = null;
 
-    for (const rawItem of content.items) {
-      if (!('str' in rawItem)) continue;
-      const item = rawItem as { str: string; hasEOL?: boolean; transform?: number[] };
-      const str = item.str;
-      const y = Array.isArray(item.transform) && item.transform.length >= 6 ? item.transform[5] : null;
+      for (const rawItem of content.items) {
+        if (!('str' in rawItem)) continue;
+        const item = rawItem as { str: string; hasEOL?: boolean; transform?: number[] };
+        const str = item.str;
+        const y = Array.isArray(item.transform) && item.transform.length >= 6 ? item.transform[5] : null;
 
-      if (lastY !== null && y !== null && Math.abs(y - lastY) > 4 && currentLine.length > 0) {
-        lines.push(currentLine.join(' ').replace(/[ \t]+/g, ' ').trim());
-        currentLine = [];
+        if (lastY !== null && y !== null && Math.abs(y - lastY) > 4 && currentLine.length > 0) {
+          lines.push(currentLine.join(' ').replace(/[ \t]+/g, ' ').trim());
+          currentLine = [];
+        }
+
+        if (str.trim().length > 0) {
+          currentLine.push(str);
+        }
+        if (y !== null) lastY = y;
+
+        if (item.hasEOL && currentLine.length > 0) {
+          lines.push(currentLine.join(' ').replace(/[ \t]+/g, ' ').trim());
+          currentLine = [];
+          lastY = null;
+        }
       }
 
-      if (str.trim().length > 0) {
-        currentLine.push(str);
-      }
-      if (y !== null) lastY = y;
-
-      if (item.hasEOL && currentLine.length > 0) {
+      if (currentLine.length > 0) {
         lines.push(currentLine.join(' ').replace(/[ \t]+/g, ' ').trim());
-        currentLine = [];
-        lastY = null;
+      }
+
+      const pageText = lines.filter((l) => l.length > 0).join('\n').trim();
+      if (pageText.length > 0) {
+        pages.push({ pageNumber: pageNum, text: pageText });
+        textSegments.push(`[Page ${pageNum}]\n${pageText}`);
       }
     }
 
-    if (currentLine.length > 0) {
-      lines.push(currentLine.join(' ').replace(/[ \t]+/g, ' ').trim());
+    const combined = textSegments.join('\n\n').slice(0, SERVER_CONFIG.maxTextChars).trim();
+    if (!combined || pages.length === 0) {
+      const err = new Error(
+        'Could not extract readable text from this PDF. Please ensure the PDF contains selectable text rather than scanned images only.',
+      );
+      (err as Error & { status?: number }).status = 422;
+      throw err;
     }
 
-    const pageText = lines.filter((l) => l.length > 0).join('\n').trim();
-    if (pageText.length > 0) {
-      pages.push({ pageNumber: pageNum, text: pageText });
-      textSegments.push(`[Page ${pageNum}]\n${pageText}`);
+    return {
+      extractedText: combined,
+      pages,
+      pageCount: Math.max(1, pdf.numPages),
+    };
+  } catch (err) {
+    if (err instanceof Error && 'status' in err && typeof (err as { status?: unknown }).status === 'number') {
+      throw err;
+    }
+    const detail = err instanceof Error ? err.message : 'Invalid PDF file';
+    const parseErr = new Error(`Failed to read PDF file (${detail}).`);
+    (parseErr as Error & { status?: number }).status = 422;
+    throw parseErr;
+  } finally {
+    const cleanable = pdf as unknown as { destroy?: () => Promise<void> } | null;
+    if (cleanable && typeof cleanable.destroy === 'function') {
+      await cleanable.destroy().catch(() => undefined);
     }
   }
-
-  const combined = textSegments.join('\n\n').slice(0, SERVER_CONFIG.maxTextChars).trim();
-  if (!combined) {
-    throw new Error('Could not extract readable text from this PDF.');
-  }
-
-  return {
-    extractedText: combined,
-    pages,
-    pageCount: pdf.numPages,
-  };
 }
 
 export function parsePlainText(rawText: string): ParsedDocumentResult {
   const normalized = rawText
+    .replace(/^\uFEFF/, '')
     .replace(/\r\n/g, '\n')
     .slice(0, SERVER_CONFIG.maxTextChars)
     .trim();
 
   if (!normalized) {
-    throw new Error('Document text cannot be empty.');
+    const err = new Error('Document text cannot be empty.');
+    (err as Error & { status?: number }).status = 422;
+    throw err;
   }
 
   // Detect explicit page markers: [Page 2], [Page 2 of 5], [p. 2], --- Page 2 ---, ## Page 2
