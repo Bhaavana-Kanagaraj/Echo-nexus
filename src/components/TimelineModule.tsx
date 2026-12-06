@@ -36,6 +36,8 @@ export function TimelineModule({
   const [dateTo, setDateTo] = useState('');
   const [sortOrder, setSortOrder] = useState<'desc' | 'asc'>('desc');
   const [updatingId, setUpdatingId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
 
   const projects = useMemo(() => {
@@ -72,10 +74,16 @@ export function TimelineModule({
     dec: DecisionRecord,
     nextStatus: 'active' | 'superseded' | 'historical',
   ) {
+    if (dec.status === nextStatus || updatingId) return;
     setUpdatingId(dec.id);
+    setActionError(null);
+    setStatusMessage(null);
     try {
       await updateDecisionStatus(workspaceId, dec.id, nextStatus);
       await onRefresh();
+      setStatusMessage(`Decision status saved: ${nextStatus}. Original source preserved.`);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Unable to update decision status.');
     } finally {
       setUpdatingId(null);
     }
@@ -123,7 +131,9 @@ export function TimelineModule({
           <Info className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0 mt-0.5" />
           <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
             Past decisions remain preserved in full with their original dates and source documents—new
-            documents never silently erase organizational history.
+            documents never silently erase organizational history. Status is maintained by human review;
+            check source authority and scope before marking a decision replaced. A newer date alone
+            does not establish approval.
           </p>
         </div>
 
@@ -204,6 +214,9 @@ export function TimelineModule({
         </div>
       </div>
 
+      {actionError && <p role="alert" className="text-sm text-rose-600 dark:text-rose-300">{actionError}</p>}
+      {statusMessage && <p role="status" className="text-sm text-emerald-600 dark:text-emerald-300">{statusMessage}</p>}
+
       {sortedDecisions.length === 0 ? (
         <div className="p-12 rounded-xl bg-white dark:bg-[#11131D] border border-slate-200 dark:border-[#1F2436] text-center space-y-2">
           <Clock className="w-8 h-8 text-slate-400 mx-auto" />
@@ -269,7 +282,7 @@ export function TimelineModule({
 
                     <select
                       value={dec.status}
-                      disabled={updatingId === dec.id}
+                      disabled={updatingId !== null}
                       onChange={(e) =>
                         void handleStatusChange(
                           dec,
@@ -279,8 +292,8 @@ export function TimelineModule({
                       aria-label="Decision status"
                       className="px-2.5 py-1 rounded-md bg-slate-50 dark:bg-[#090A0F] border border-slate-200 dark:border-[#1F2436] text-xs text-slate-700 dark:text-slate-300 focus:outline-none focus:border-indigo-500 self-start sm:self-auto"
                     >
-                      <option value="active">Active</option>
-                      <option value="superseded">Replaced / Older</option>
+                      <option value="active">Active (review status)</option>
+                      <option value="superseded">Superseded / Replaced</option>
                       <option value="historical">Historical Record</option>
                     </select>
                   </div>

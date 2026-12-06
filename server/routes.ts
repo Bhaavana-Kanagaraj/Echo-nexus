@@ -808,10 +808,8 @@ export function createApiRouter(): express.Router {
         // Echo Guardian: check newly extracted decisions against prior workspace decisions (even for ADRs/Policies with 0 problems)
         let contradictions: Awaited<ReturnType<typeof detectDecisionContradictions>> = [];
         if (
-          safeDecisions.length > 0 &&
-          !body.skipRadar &&
-          aiAnalysisStatus === 'completed' &&
-          radarStatus !== 'skipped_quota'
+        safeDecisions.length > 0 &&
+        aiAnalysisStatus === 'completed'
         ) {
           try {
             const existingDecisions = (
@@ -1362,6 +1360,91 @@ export function createApiRouter(): express.Router {
       res.json({ decisions, contradictions });
     } catch (err) {
       handleRouteError(res, err);
+    }
+  });
+  // Echo Guardian - Rescan existing decisions and persist new conflicts
+  router.post('/guardian/rescan', requireAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const auth = req.authContext!;
+      const workspaceId = String(req.body?.workspaceId || '').trim();
+      if (!isValidFirestoreId(workspaceId)) {
+        res.status(400).json({ error: 'Invalid workspaceId.' });
+        return;
+      }
+      await assertWorkspaceAccess(workspaceId, auth.idToken);
+      const [decisions, existingConflicts, documents] = await Promise.all([
+        fetchWorkspaceDecisions(workspaceId, auth.idToken),
+        fetchWorkspaceContradictions(workspaceId, auth.idToken),
+        fetchWorkspaceDocuments(workspaceId, auth.idToken),
+      ]);
+      const pairKey = (a: string, b: string) => JSON.stringify([a, b].sort());
+      const existingPairs = new Set(existingConflicts.map(c => pairKey(c.decisionAId, c.decisionBId)));
+      const detected = new Map<string, {
+        decisionA: (typeof decisions)[number];
+        decisionB: (typeof decisions)[number];
+        explanation: string;
+      }>();
+      const projects = [...new Set(decisions.map(d => d.projectName.trim().toLowerCase()))];
+      for (const project of projects) {
+        const records = decisions.filter(d => d.projectName.trim().toLowerCase() === project)
+          .sort((a, b) => a.decisionDate.localeCompare(b.decisionDate) || a.id.localeCompare(b.id));
+        const documentIds = [...new Set(records.map(d => d.documentId))];
+        for (let j = 1; j < documentIds.length; j++) {
+          const current = records.filter(d => d.documentId === documentIds[j]);
+          const earlierIds = new Set(documentIds.slice(0, j));
+          const existing = records.filter(d => earlierIds.has(d.documentId));
+          for (let i = 0; i < existing.length; i += 25) {
+            const batch = existing.slice(i, i + 25);
+            const results = await detectDecisionContradictions({
+              newProjectName: current[0].projectName,
+              newDecisions: current.map(d => ({ ...d, reasoning: `${d.reasoning.slice(0, 250)} | Source: ${d.documentTitle.slice(0, 120)} | Evidence: ${(d.excerpt || '').slice(0, 200)}` })),
+              existingDecisions: batch,
+            });
+            for (const result of results) {
+              const a = current[result.newDecisionIndex];
+              const b = batch.find(d => d.id === result.existingDecisionId);
+              if (!a || !b || a.id === b.id || !result.explanation?.trim()) continue;
+              const key = pairKey(a.id, b.id);
+              detected.set(key, { decisionA: a, decisionB: b, explanation: result.explanation });
+            }
+          }
+        }
+      }
+      const ops: RestBatchOp[] = [];
+      for (const [key, item] of detected) {
+        if (existingPairs.has(key)) continue;
+        const a = item.decisionA;
+        const b = item.decisionB;
+        ops.push({
+          type: 'set',
+          collectionPath: 'contradictions',
+          docId: `guardian_${computeContentHash(key)}`,
+          data: {
+            workspaceId, ownerId: auth.uid,
+            decisionAId: a.id, decisionATitle: a.title,
+            decisionADate: a.decisionDate, decisionAProject: a.projectName,
+            decisionADocumentId: a.documentId, decisionADocumentTitle: a.documentTitle,
+            decisionBId: b.id, decisionBTitle: b.title,
+            decisionBDate: b.decisionDate, decisionBProject: b.projectName,
+            decisionBDocumentId: b.documentId, decisionBDocumentTitle: b.documentTitle,
+            explanation: item.explanation, status: 'open',
+          },
+          serverTimestampFields: ['createdAt'],
+          existsPrecondition: false,
+        });
+      }
+      if (ops.length) await commitBatchOpsRest({ workspaceId, idToken: auth.idToken, ops });
+      const covered = new Set(decisions.map(d => d.documentId));
+      res.json({
+        success: true,
+        scannedDecisions: decisions.length,
+        detectedConflicts: detected.size,
+        savedConflicts: ops.length,
+        conflicts: [...detected.values()],
+        documentsWithoutDecisions: documents.filter(d => !covered.has(d.id)).map(d => ({ id: d.id, title: d.title })),
+      });
+    } catch (err) {
+      handleRouteError(res, err, 'guardian/rescan');
     }
   });
 

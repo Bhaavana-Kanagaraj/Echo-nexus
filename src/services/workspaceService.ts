@@ -58,6 +58,7 @@ import {
   processDocumentUploadApi,
   saveConversationRestApi,
   saveUserPreferencesRestApi,
+  scanGuardianApi,
   scanRadarApi,
   setDefaultWorkspaceRestApi,
   type AnalyzeUploadApiResponse,
@@ -1205,6 +1206,13 @@ export async function ingestDocument(input: IngestInput): Promise<IngestResult> 
     radarStatus,
     warnings,
   };
+}
+
+export async function runGuardianRescan(user: User, workspaceId: string) {
+  if (isLocalSessionUser(user) || isLocalWorkspaceId(workspaceId)) {
+    throw new Error('Guardian rescan requires an authenticated Firebase workspace.');
+  }
+  return scanGuardianApi(user, { workspaceId });
 }
 
 export async function runRadarRescanForDocument(

@@ -583,6 +583,45 @@ export async function scanRadarApi(
   );
 }
 
+export interface GuardianRescanApiResponse {
+  success: boolean;
+  scannedDecisions: number;
+  detectedConflicts: number;
+  savedConflicts: number;
+  conflicts: Array<{
+    decisionA: DecisionRecord;
+    decisionB: DecisionRecord;
+    explanation: string;
+  }>;
+}
+
+export async function scanGuardianApi(
+  user: User,
+  payload: { workspaceId: string },
+): Promise<GuardianRescanApiResponse> {
+  if (isLocalSessionUser(user)) {
+    throw new Error('Sign in with Firebase to scan saved workspace decisions.');
+  }
+  const headers = await getAuthHeaders(user, true);
+  const resp = await fetch('/api/guardian/rescan', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload),
+  });
+  const result = await parseJsonResponse<GuardianRescanApiResponse>(
+    resp,
+    'Echo Guardian rescan failed',
+  );
+  if (result.success !== true ||
+      !Number.isInteger(result.scannedDecisions) ||
+      !Number.isInteger(result.detectedConflicts) ||
+      !Number.isInteger(result.savedConflicts) ||
+      !Array.isArray(result.conflicts)) {
+    throw new Error('Echo Guardian returned an incomplete scan response.');
+  }
+  return result;
+}
+
 export async function fetchDecisionsApi(
   user: User,
   workspaceId: string,

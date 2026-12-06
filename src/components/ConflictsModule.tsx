@@ -9,7 +9,7 @@ import {
   Search,
 } from 'lucide-react';
 import type { DecisionContradiction, VaultDocument } from '../types/echo.ts';
-import { updateContradictionStatus } from '../services/workspaceService.ts';
+import { runGuardianRescan, updateContradictionStatus } from '../services/workspaceService.ts';
 
 interface ConflictsModuleProps {
   workspaceId: string;
@@ -34,6 +34,8 @@ export function ConflictsModule({
   const [searchQuery, setSearchQuery] = useState('');
   const [updatingId, setUpdatingId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [isScanning, setIsScanning] = useState(false);
+  const [scanMessage, setScanMessage] = useState<string | null>(null);
 
   const filtered = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -66,6 +68,21 @@ export function ConflictsModule({
     }
   }
 
+  async function handleRescan() {
+    setIsScanning(true);
+    setActionError(null);
+    setScanMessage(null);
+    try {
+      const result = await runGuardianRescan(user, workspaceId);
+      await onRefresh();
+      setScanMessage(`Scanned ${result.scannedDecisions} decisions. Detected ${result.detectedConflicts} possible conflicts; saved ${result.savedConflicts} new conflicts.`);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Guardian scan failed. Please retry.');
+    } finally {
+      setIsScanning(false);
+    }
+  }
+
   function openSourceById(docId: string) {
     const docMatch = documents.find((d) => d.id === docId);
     if (docMatch) {
@@ -84,6 +101,16 @@ export function ConflictsModule({
           </p>
         </div>
 
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={isScanning || updatingId !== null}
+            onClick={() => void handleRescan()}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            <Search className="w-3.5 h-3.5" />
+            {isScanning ? 'Scanning decisions...' : 'Rescan Decisions'}
+          </button>
         <button
           type="button"
           onClick={onNavigateTimeline}
@@ -92,6 +119,7 @@ export function ConflictsModule({
           <Clock className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
           <span>Open Echo Timeline</span>
         </button>
+        </div>
       </div>
 
       {/* Transparency Banner */}
@@ -135,6 +163,12 @@ export function ConflictsModule({
         </div>
       </div>
 
+      {scanMessage && (
+        <div role="status" className="p-3.5 rounded-xl bg-indigo-50 border border-indigo-200 text-xs text-indigo-700 dark:bg-indigo-500/10 dark:border-indigo-500/30 dark:text-indigo-200">
+          {scanMessage}
+        </div>
+      )}
+
       {actionError && (
         <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700 dark:bg-rose-500/10 dark:border-rose-500/30 dark:text-rose-200">
           {actionError}
@@ -146,12 +180,11 @@ export function ConflictsModule({
           <CheckCircle2 className="w-9 h-9 text-emerald-500 mx-auto" />
           <h2 className="text-base font-semibold text-slate-900 dark:text-white">
             {contradictions.length === 0
-              ? 'No decision conflicts found'
+              ? 'No saved decision conflicts'
               : 'No conflicts match this filter'}
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto leading-relaxed">
-            When newly uploaded documents introduce a decision that differs from an earlier record,
-            ECHO NEXUS flags both side by side here for review.
+            Run Rescan Decisions to check existing records for possible conflicts. Saved alerts appear here for human review.
           </p>
         </div>
       ) : (
@@ -194,7 +227,7 @@ export function ConflictsModule({
                     {item.status !== 'reviewed' && (
                       <button
                         type="button"
-                        disabled={isUpdating}
+                        disabled={isUpdating || isScanning}
                         onClick={() => void handleStatusChange(item, 'reviewed')}
                         className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 dark:bg-white/5 dark:hover:bg-white/10 dark:text-slate-200 text-xs font-medium transition-colors cursor-pointer disabled:opacity-50"
                       >
@@ -204,7 +237,7 @@ export function ConflictsModule({
                     {item.status !== 'resolved' ? (
                       <button
                         type="button"
-                        disabled={isUpdating}
+                        disabled={isUpdating || isScanning}
                         onClick={() => void handleStatusChange(item, 'resolved')}
                         className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium transition-colors cursor-pointer disabled:opacity-50"
                       >
@@ -213,7 +246,7 @@ export function ConflictsModule({
                     ) : (
                       <button
                         type="button"
-                        disabled={isUpdating}
+                        disabled={isUpdating || isScanning}
                         onClick={() => void handleStatusChange(item, 'open')}
                         className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 dark:bg-white/5 dark:hover:bg-white/10 dark:text-slate-200 text-xs font-medium transition-colors cursor-pointer disabled:opacity-50"
                       >
@@ -228,7 +261,7 @@ export function ConflictsModule({
                   <div className="p-4 rounded-lg bg-slate-50 dark:bg-[#090A0F] border border-slate-200 dark:border-[#1F2436] space-y-2">
                     <div className="flex items-center justify-between text-xs">
                       <span className="font-semibold text-indigo-700 dark:text-indigo-300">
-                        Newer Statement
+                        Statement A
                       </span>
                       <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400">
                         {item.decisionADate} · {item.decisionAProject}
@@ -250,7 +283,7 @@ export function ConflictsModule({
                   <div className="p-4 rounded-lg bg-slate-50 dark:bg-[#090A0F] border border-slate-200 dark:border-[#1F2436] space-y-2">
                     <div className="flex items-center justify-between text-xs">
                       <span className="font-semibold text-slate-700 dark:text-slate-300">
-                        Earlier Statement
+                        Statement B
                       </span>
                       <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400">
                         {item.decisionBDate} · {item.decisionBProject}
